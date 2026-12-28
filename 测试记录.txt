@@ -1,0 +1,149 @@
+StageLite 2.1 · Windows 11 x64
+Window tests on an isolated desktop. The fixture runs in a separate process.
+PASS  new defaults use both edges at 40 degrees
+PASS  panel segments and footer hit targets
+PASS  outer edge is larger by default and both directions are selectable
+PASS  31 speed settings round-trip through slider pixels and duration calculation
+PASS  rate slider and reset target both active
+PASS  slider disabled with animation off
+PASS  keyboard changes side selection
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  all three angles and both mirrored stacks stay in bounds across sizes and DPI
+PASS  side, depth, direction and speed persist with existing settings
+PASS  2.0 migration reverses perspective without resetting speed or side
+PASS  missing or invalid settings migrate safely
+PASS  automatic by-application groups
+PASS  manual group survives policy changes
+PASS  detach promotes another member
+PASS  other desktops are excluded
+PASS  balanced initial sides
+PASS  switch reuses vacated side without moving the other column
+PASS  pinned group survives rebalancing
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  fixture has minimized and maximized windows
+PASS  tool windows excluded from inventory
+PASS  WinEvent subscriptions established
+PASS  select one while parking background windows
+PASS  main window leaves room for thumbnails
+PASS  visible thumbnail count is capped by screen size
+DWM composition=1 thumbnails=6/6, screen=2560 x 1440 DPI=120
+PASS  DWM registration for minimized sources
+3D pages=6/6
+PASS  perspective visuals enabled on compatible systems
+PASS  hover title and composited icon overlay
+PASS  wheel reveals overflow
+PASS  right-only anchors all native preview windows
+PASS  right-only shifts foreground centre to the left
+PASS  right-only hidden sensor uses right border
+PASS  disabled edge cannot reveal cards
+PASS  right edge reveals previews
+PASS  dual rails use independent physical edges
+PASS  both sides recenter foreground window on the monitor
+PASS  left edge tallest on the left and right edge tallest on the right
+PASS  invert direction without moving to a different edge
+PASS  restore outer-near direction
+PASS  drag gesture distinguishes centre, opposite edge, origin and outside
+PASS  transfer pins to opposite side without changing stage
+PASS  return transferred group to automatic layout
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  hover rotates selected thumbnail to front
+PASS  leave returns thumbnail to 3D
+PASS  dual auto-hide leaves both edge targets and no active thumbnails
+PASS  right reveal leaves left side hidden
+PASS  left reveal leaves right side hidden
+PASS  overlap on the left does not hide right previews
+PASS  overlap on the right does not hide left previews
+PASS  both rails return when unobscured
+PASS  maximized app fits between both sides
+PASS  auto-fit expands again after switching from two sides to one
+PASS  stable dual layout after repeated settings changes
+PASS  slider previews on drag without writing a preference per frame
+PASS  release commits a fractional speed
+PASS  keyboard changes speed in 0.05x increments
+PASS  clicking speed label resets to 1x
+SPEED 50% hover=359 ms switch=375 ms expected=350/352 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 200% hover=109 ms switch=109 ms expected=88/88 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 100% hover=188 ms switch=203 ms expected=175/176 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+PASS  running version reports active layout and speed
+PASS  DWM transition starts for a visible source
+PASS  outgoing window rotates in 3D during transition
+PASS  transition resources released on completion
+PASS  switch using a rail command
+PASS  drop into current stage
+PASS  tile two windows
+PASS  group layout survives round trip
+PASS  remove a window from a stage
+PASS  show desktop leaves recent groups visible
+PASS  return from desktop
+PASS  auto-hide frees both columns of previews
+PASS  edge reveal
+PASS  manual groups take priority over app grouping
+PASS  fullscreen fixture created in test controller
+PASS  fullscreen releases previews and both edge sensors
+PASS  rail returns after leaving fullscreen
+PASS  focus change from outside the rail selects the new group
+PASS  motion off opens immediately
+SWITCH x24 GDI 56->56 USER 50->50
+PASS  no accumulating UI handles after rapid switching
+IDLE windows=9 cards=8 elapsed=6515 ms cpu=0.0000 ms per_core=0.00000% working_set=14.59 MiB private=2.25 MiB GDI=56 USER=50
+PASS  idle CPU below 1% of one core
+PASS  restore original positions and dimensions
+PASS  restore maximized state
+PASS  do not restore windows minimized before launch
+PASS  tool window remains untouched
+PASS  pause releases event hooks and thumbnail windows
+PASS  pause during an asynchronous switch restores visible windows
+PASS  same executable grouped automatically
+PASS  manual minimization stays distinct
+PASS  destroyed windows removed by event notification
+PASS  exit keeps user-minimized windows minimized
+RESULT failures=0
+
+Compositor pixel validation, 40 degrees. Only the QA program's generated grid was used.
+0 = left edge nearest, 1 = right edge nearest, 2 = hover, 3 = fallback.
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=0 (180x166) samples=fffccb88 ffccc4ab ff90bdd8
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=1 (180x166) samples=ffe1bd83 ffb5c4c4 ff93cbf7
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=2 (180x166) samples=fffccd8d ffd1dada ff98cdf7
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=0 status=00000000 texture=398x266 source=600x400 bands=18
+CaptureItem 180x166
+frame=3 (180x166) samples=fffcc67d ffcbc3a9 ff96c0da
+PASS: 24/24 projected cell colors
+
+Running app sample after upgrade
+Two right-side 3D previews, 40 degrees, outer edge nearer, 0.5x
+Elapsed 6520 ms, app process CPU increment 0 ms, working set 17.85 MiB, private 2.65 MiB.
+This excludes desktop compositor, GPU and application costs. Other workloads will differ.

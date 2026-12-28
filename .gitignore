@@ -1,0 +1,19 @@
+# Generated files and local version backups
+/build/
+/archive/
+*.exe
+*.o
+*.obj
+*.pdb
+*.zip
+
+# Machine-specific files
+*.lnk
+*.ini
+*.log
+*.dmp
+Thumbs.db
+.vs/
+.vscode/
+.env
+.env.*

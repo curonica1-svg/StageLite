@@ -1,0 +1,154 @@
+#pragma once
+#include "base.h"
+
+using Group=unsigned long long;
+using Icon=std::shared_ptr<HICON__>;
+struct Item {
+    HWND hwnd{};
+    DWORD pid{};
+    wstring app,title;
+    Icon icon;
+    Group group=0;
+    uint64_t when=0;
+    WINDOWPLACEMENT original{};
+    RECT last{};
+    bool available=true;  // belongs to the current virtual desktop
+    bool manual=false;    // user explicitly assigned a group
+    bool parked=false;    // minimized by us, never inferred from IsIconic alone
+    bool fitted=false;
+    bool changed=false;
+    bool maximized=false;
+    bool autoMax=false;
+    Sides side=0;
+    bool pinned=false;
+    bool valid() const {return IsWindow(hwnd) && pidOf(hwnd)==pid;}
+};
+struct Model {
+    vector<Item> items;
+    Group active=0,counter=0;
+    uint64_t clock=0;
+    HWND focus=nullptr;
+    Item* get(HWND w){
+        for(auto& i:items)if(i.hwnd==w)return &i;
+        return nullptr;
+    }
+    vector<Item*> ordered(){
+        vector<Item*> v;
+        for(auto& i:items)if(i.available)v.push_back(&i);
+        std::stable_sort(v.begin(),v.end(),[](Item* a,Item* b){return a->when>b->when;});
+        return v;
+    }
+    vector<Item*> group(Group key){
+        auto v=ordered();
+        v.erase(std::remove_if(v.begin(),v.end(),[key](Item* i){return i->group!=key;}),v.end());
+        return v;
+    }
+    vector<Group> recent(){
+        vector<Group> v;
+        for(auto i:ordered())if(i->group!=active&&std::find(v.begin(),v.end(),i->group)==v.end())
+            v.push_back(i->group);
+        return v;
+    }
+    Group newGroup(const Item& add,bool together){
+        if(together && !add.app.empty())
+            for(auto& i:items)
+                if(&i!=&add && i.available && i.group && !i.manual && i.app==add.app)return i.group;
+        return ++counter;
+    }
+    void add(Item i,bool together){
+        i.group=newGroup(i,together);
+        for(auto& member:items)if(member.group==i.group){
+            i.side=member.side;i.pinned=member.pinned;break;
+        }
+        i.when=++clock;items.push_back(std::move(i));
+    }
+    void assign(Group id,Sides side,bool pin=false){
+        for(auto& i:items)if(i.group==id){i.side=side;i.pinned=pin;}
+    }
+    void select(Item* i){
+        // When a window is taken off a shelf, the outgoing group takes the
+        // vacant slot. Pinned groups always retain their own edge.
+        auto prior=get(focus);
+        if(i&&prior&&i->group!=active&&i->side&&!prior->pinned)assign(active,i->side);
+        active=i?i->group:0;focus=i?i->hwnd:nullptr;
+        if(i)i->when=++clock;
+    }
+    using Lists=std::array<vector<Group>,2>;
+    Lists partition(Sides sides){
+        Lists lists;
+        auto keys=recent();
+        if(sides!=Both){
+            lists[sideIndex(sides)]=std::move(keys);return lists;
+        }
+        int load[2]{};
+        vector<Item*> leaders;
+        for(auto id:keys){
+            auto item=group(id).front();
+            leaders.push_back(item);
+            if(item->side)++load[sideIndex(item->side)];
+        }
+        for(auto item:leaders)if(!item->side){
+            Sides slot=load[0]<=load[1]?Left:Right;
+            assign(item->group,slot);++load[sideIndex(slot)];
+        }
+        // Only move an unpinned group when a close/open leaves an imbalance.
+        for(auto it=leaders.rbegin();it!=leaders.rend()&&std::abs(load[0]-load[1])>1;++it){
+            auto item=*it;
+            Sides heavy=load[0]>load[1]?Left:Right;
+            if(item->side!=heavy||item->pinned)continue;
+            assign(item->group,otherSide(heavy));
+            --load[sideIndex(heavy)];++load[sideIndex(item->side)];
+        }
+        for(auto item:leaders)lists[sideIndex(item->side)].push_back(item->group);
+        return lists;
+    }
+    void regroup(bool together){
+        // Automatic grouping never destroys a manually constructed work set.
+        for(auto& i:items)if(i.available&&!i.manual)i.group=0;
+        for(auto& i:items)if(i.available&&!i.manual)i.group=newGroup(i,together);
+        for(auto i:ordered()){
+            auto list=group(i->group);
+            if(list.empty()||list.front()!=i)continue;
+            auto pin=std::find_if(list.begin(),list.end(),[](Item* v){return v->pinned;});
+            auto lead=pin==list.end()?i:*pin;
+            assign(i->group,lead->side,lead->pinned);
+        }
+        if(auto i=get(focus))active=i->group;
+    }
+    void merge(Group from,Group to){
+        if(!from||!to||from==to)return;
+        auto keep=group(to);if(keep.empty())return;
+        auto side=keep.front()->side;bool pinned=keep.front()->pinned;
+        for(auto& i:items)if(i.available&&(i.group==from||i.group==to)){
+            i.manual=true;i.group=to;i.side=side;i.pinned=pinned;
+        }
+        if(active==from)active=to;
+    }
+    void detach(Item* i){
+        if(!i||group(i->group).size()<2)return;
+        i->manual=true;i->group=++counter;i->when=++clock;i->pinned=false;i->side=0;
+        if(i->hwnd==focus) {
+            auto members=group(active);
+            select(members.empty()?nullptr:members.front());
+        }
+    }
+    void split(Group id){
+        for(auto i:group(id)){i->group=++counter;i->manual=true;}
+        if(auto i=get(focus))active=i->group;
+    }
+};
+
+inline RECT centered(RECT src,RECT area,bool maximized,bool resize,int offset=0){
+    int w=width(src), h=height(src);
+    if(maximized&&resize){ w=width(area);h=height(area); }
+    if(resize){ w=min(w,width(area));h=min(h,height(area)); }
+    int x=area.left+max(0,(width(area)-w)/2+offset);
+    int y=area.top+max(0,(height(area)-h)/2+offset);
+    return rect(min(x,int(area.right)-w),max(int(area.top),min(y,int(area.bottom)-h)),w,h);
+}
+inline RECT nearDrop(RECT s,RECT area,POINT p){
+    int w=width(s),h=height(s);
+    int x=clamp(int(p.x)-w/2,int(area.left),max(int(area.left),int(area.right)-w));
+    int y=clamp(int(p.y)-h/2,int(area.top),max(int(area.top),int(area.bottom)-h));
+    return rect(x,y,w,h);
+}

@@ -1,0 +1,566 @@
+#include "desktop.h"
+#include "rail.h"
+#include "panel.h"
+#include "instance.h"
+
+constexpr UINT MSG_TRAY=WM_APP+23,MSG_OTHER=WM_APP+24;
+constexpr UINT T_SYNC=1,T_RETRACT=2,T_SETTLE=3,T_DISPLAY=4,T_TRAY=5,T_FLIGHT=6;
+enum : UINT { ACT_TOGGLE=10,ACT_RECENT,ACT_DETACH,ACT_DESKTOP,ACT_TILE,ACT_OPTIONS,
+    ACT_EXIT,ACT_ADD,ACT_SPLIT,ACT_SELECT,ACT_FOCUS,ACT_MOVE,ACT_AUTO,ACT_GROUPS=100,ACT_WINDOW=2000 };
+#ifdef STAGELITE_QA
+constexpr auto controlType=L"StageLite.TestOwner";
+#else
+constexpr auto controlType=instance::control;
+#endif
+
+struct Manager {
+    HWND host{};
+    Desktop desk;
+    Model& model=desk.model;
+    Screen& frame=desk.screen;
+    Rail rail;
+    Flight flight;
+    Options options;
+    Panel panel;
+    vector<HWINEVENTHOOK> hooks;
+    HWINEVENTHOOK moveHook{};
+    HWND watched{},pendingFocus{},moveSource{};
+    UINT taskbarCreated{};
+    bool enabled=false,ending=false,menuOpen=false,trayAdded=false;
+    bool userDesktop=false,systemMotion=true,primaryKey=false,recentKey=false,detachKey=false;
+    bool syncPending=false;
+    ULONGLONG quietUntil=0;
+    int trayRetries=0;
+    static inline Manager* current{};
+    void tray(bool add){
+#ifndef STAGELITE_QA
+        NOTIFYICONDATA data{};data.cbSize=sizeof data;data.hWnd=host;data.uID=1;
+        data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;data.uCallbackMessage=MSG_TRAY;
+        data.hIcon=LoadIcon(module,MAKEINTRESOURCE(1));
+        lstrcpyn(data.szTip,enabled?L"轻台 · 台前调度  |  已开启":L"轻台 · 台前调度  |  已暂停",128);
+        if(!add){Shell_NotifyIcon(NIM_DELETE,&data);trayAdded=false;return;}
+        trayAdded=Shell_NotifyIcon(trayAdded?NIM_MODIFY:NIM_ADD,&data)!=FALSE;
+        if(!trayAdded&&++trayRetries<=4)SetTimer(host,T_TRAY,1800,nullptr);
+#else
+        (void)add;
+#endif
+    }
+    void schedule(UINT delay=65){
+        if(ending||!enabled||syncPending)return;
+        syncPending=SetTimer(host,T_SYNC,delay,nullptr)!=0;
+    }
+    static void CALLBACK event(HWINEVENTHOOK,DWORD e,HWND w,LONG obj,LONG child,DWORD,DWORD){
+        auto a=current;
+        if(!a||!a->enabled||a->ending)return;
+        if(e==EVENT_SYSTEM_DESKTOPSWITCH){a->schedule(150);return;}
+        if(!w||child!=CHILDID_SELF)return;
+#ifdef STAGELITE_QA
+        // After destroy the old HWND may no longer resolve to the fixture PID.
+        if(!a->desk.permitted(w)&&!(e==EVENT_OBJECT_DESTROY&&a->model.get(w)))return;
+#endif
+        if(e==EVENT_SYSTEM_MOVESIZESTART){
+            if(a->model.get(w)){a->desk.inMove=true;a->moveSource=w;}
+            return;
+        }
+        if(e==EVENT_SYSTEM_MOVESIZEEND){
+            if(w==a->moveSource){
+                a->desk.inMove=false;a->moveSource=nullptr;
+                auto i=a->model.get(w);auto p=mouse();
+                auto edge=a->frame.edgeAt(p,a->options.sides,a->frame.lane()/2);
+                if(i)i->autoMax=false;
+                if(i&&i->group==a->model.active&&edge&&a->model.group(i->group).size()>1)
+                    PostMessage(a->host,WM_COMMAND,MAKEWPARAM(ACT_DETACH,edge),(LPARAM)w);
+                a->schedule();
+            }
+            return;
+        }
+        if(e==EVENT_SYSTEM_FOREGROUND){
+            a->userDesktop=false;
+            if(a->options.desktop&&shellDesktop(w)&&a->model.active && GetTickCount64()>=a->quietUntil){
+                POINT p=mouse();
+                a->userDesktop=inside(a->frame.work,p)&&shellDesktop(GetAncestor(WindowFromPoint(p),GA_ROOT));
+            }
+            a->schedule(42);return;
+        }
+        if(e>=EVENT_OBJECT_CREATE){
+            if(obj!=OBJID_WINDOW)return;
+            if(e==EVENT_OBJECT_LOCATIONCHANGE){
+                if(w==a->watched&&!a->desk.inMove)a->schedule(105);
+                return;
+            }
+            if(e==EVENT_OBJECT_SHOW||e==EVENT_OBJECT_UNCLOAKED){
+                if(!(GetWindowLongPtr(w,GWL_STYLE)&WS_MINIMIZEBOX)||GetAncestor(w,GA_ROOT)!=w)return;
+            }else if(!a->model.get(w))return;
+            if(e==EVENT_OBJECT_DESTROY&&w==a->moveSource){
+                a->desk.inMove=false;a->moveSource=nullptr;
+            }
+        }
+        a->schedule();
+    }
+    void watch(HWND window){
+        if(watched==window)return;
+        if(moveHook)UnhookWinEvent(moveHook);
+        moveHook=nullptr;watched=window;
+        if(watched){
+            DWORD pid=0;DWORD tid=GetWindowThreadProcessId(watched,&pid);
+            if(tid)moveHook=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
+                nullptr,event,pid,tid,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+        }
+    }
+    void install(){
+        auto add=[&](DWORD from,DWORD to){
+            if(auto hook=SetWinEventHook(from,to,nullptr,event,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS))
+                hooks.push_back(hook);
+        };
+        add(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND);
+        add(EVENT_SYSTEM_MOVESIZESTART,EVENT_SYSTEM_MOVESIZEEND);
+        add(EVENT_SYSTEM_MINIMIZESTART,EVENT_SYSTEM_MINIMIZEEND);
+        add(EVENT_OBJECT_DESTROY,EVENT_OBJECT_HIDE);
+        add(EVENT_OBJECT_CLOAKED,EVENT_OBJECT_UNCLOAKED);
+        add(EVENT_SYSTEM_DESKTOPSWITCH,EVENT_SYSTEM_DESKTOPSWITCH);
+    }
+    void uninstall(){
+        if(moveHook)UnhookWinEvent(moveHook);
+        moveHook=nullptr;watched=nullptr;moveSource=nullptr;
+        for(auto hook:hooks)UnhookWinEvent(hook);
+        hooks.clear();
+    }
+    void redraw(){
+        if(!enabled||desk.suspended)rail.hide();
+        else{
+            Sides hide=options.recent?desk.overlap():Both;
+            rail.display(model,frame,options.motion&&systemMotion,hide,options);
+            if(rail.revealed)SetTimer(host,T_RETRACT,360,nullptr);
+            if(IsWindowVisible(panel.window))
+                SetWindowPos(panel.window,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
+            watch(model.focus);
+        }
+        int windows=0;
+        for(auto& i:model.items)if(i.available)windows++;
+        int sets=int(model.recent().size())+(model.active?1:0);
+        if(panel.enabled!=enabled||panel.windows!=windows||panel.sets!=sets){
+            panel.enabled=enabled;panel.windows=windows;panel.sets=sets;panel.refresh();
+        }
+    }
+    void settledSoon(HWND focus=nullptr){
+        pendingFocus=focus;
+        quietUntil=GetTickCount64()+135;userDesktop=false;
+        SetTimer(host,T_SETTLE,165,nullptr);
+    }
+    void apply(bool pick=false,POINT* destination=nullptr){
+        stopFlight();
+        rail.rewind();
+        desk.arrange(options,pick,destination);
+        settledSoon(pick?model.focus:nullptr);redraw();
+    }
+    void sync(bool initial=false){
+        if(!enabled||ending)return;
+        if(menuOpen||rail.busy()||desk.inMove)return;
+        if(!initial&&GetTickCount64()<quietUntil)return;
+        HWND front=GetForegroundWindow();
+#ifdef STAGELITE_QA
+        if(!desk.permitted(front))front=nullptr;
+#endif
+        updateForeground(front,initial);
+    }
+    void updateForeground(HWND front,bool initial){
+        if(coversDisplay(front,frame)){
+            desk.suspended=true;stopFlight();rail.hide();watch(front);return;
+        }
+        bool resume=desk.suspended;desk.suspended=false;
+        auto old=model.focus;Group was=model.active;
+        desk.scan(options.together);
+        Item* target=desk.foreground(front);
+        if(userDesktop&&options.desktop&&shellDesktop(front)&&model.active){
+            userDesktop=false;model.select(nullptr);apply();return;
+        }
+        userDesktop=false;
+        if((initial||resume)&&!target)target=desk.visibleFirst();
+        if(target){
+            if(model.focus!=target->hwnd)model.select(target);
+        }else if(model.active){
+            auto m=model.group(model.active);
+            auto visible=std::find_if(m.begin(),m.end(),[](Item* i){return !IsIconic(i->hwnd);});
+            if(visible==m.end())model.select(nullptr);
+            else if(IsIconic(model.focus))model.select(*visible);
+        }
+        if(initial||resume||was!=model.active||old!=model.focus){
+            if(model.active)apply();
+            else {rail.rewind();redraw();}
+        }else{
+            // A new background window may have appeared without taking focus.
+            bool newWindow=false;
+            for(auto& i:model.items)if(i.available&&!i.parked&&!IsIconic(i.hwnd)&&
+                i.group!=model.active&&model.active&&!IsHungAppWindow(i.hwnd)&&IsWindowEnabled(i.hwnd)){
+                desk.park(i);newWindow|=i.parked;
+            }
+            if(newWindow)settledSoon();
+            redraw();
+        }
+    }
+    void setEnabled(bool value){
+        if(enabled==value)return;
+        enabled=value;quietUntil=0;syncPending=false;pendingFocus=nullptr;userDesktop=false;
+        if(enabled){
+            frame.read();install();sync(true);
+#ifndef STAGELITE_QA
+            recentKey=RegisterHotKey(host,ACT_RECENT,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_OEM_3);
+            detachKey=RegisterHotKey(host,ACT_DETACH,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'G');
+#endif
+        }else{
+            uninstall();stopFlight();rail.hide();
+            for(UINT t:{T_SYNC,T_SETTLE,T_RETRACT})KillTimer(host,t);
+            if(recentKey)UnregisterHotKey(host,ACT_RECENT);
+            if(detachKey)UnregisterHotKey(host,ACT_DETACH);
+            recentKey=detachKey=false;
+            desk.release();
+        }
+        if(!ending){tray(true);redraw();}
+    }
+    void stopFlight(){
+        if(flight.view){KillTimer(host,T_FLIGHT);flight.clear();}
+    }
+    void choose(HWND w,bool add,POINT* dest=nullptr){
+        auto i=model.get(w);
+        if(!enabled||!i||!i->available||!i->valid()||desk.suspended)return;
+        HWND previous=model.focus;Group before=model.active;
+        bool zoom=options.motion&&systemMotion&&!add&&before&&i->group!=before&&
+            !rail.cards.empty()&&previous&&!IsIconic(previous)&&IsWindowVisible(previous);
+        RECT origin=zoom?bounds(previous):RECT{};
+        if(add&&model.active&&model.active!=i->group)model.merge(i->group,model.active);
+        model.select(i);apply(true,dest);
+        if(zoom&&flight.begin(rail,previous,before,origin,options)&&!SetTimer(host,T_FLIGHT,15,nullptr))
+            flight.clear();
+    }
+    void transfer(HWND w,Sides edge){
+        auto i=model.get(w);
+        if(!i||!i->available||options.sides!=Both||edge>Right||i->group==model.active)return;
+        i->when=++model.clock;
+        model.assign(i->group,edge,edge!=0);
+        rail.rewind();
+        if(edge&&(!options.recent||(desk.overlap()&edge)))rail.revealed=edge;
+        redraw();
+    }
+    void detach(HWND w,Sides edge=0){
+        auto i=model.get(w?w:model.focus);
+        if(!i||!i->available||model.group(i->group).size()<2)return;
+        bool onStage=i->group==model.active;
+        model.detach(i);
+        if(edge&&options.sides==Both)model.assign(i->group,edge,true);
+        if(onStage)apply(true);else redraw();
+    }
+    void option(int idx){
+        if(idx==0){setEnabled(!enabled);return;}
+        if(idx==6){PostMessage(host,WM_CLOSE,0,0);return;}
+        if(idx==DIRECTION_FIRST||idx==DIRECTION_FIRST+1){
+            options.outerNear=idx==DIRECTION_FIRST;
+            stopFlight();options.save();redraw();panel.refresh();return;
+        }
+        if(idx>=SPEED_BASE+speedMin&&idx<=SPEED_BASE+speedMax){
+            int next=snapSpeed(idx-SPEED_BASE);
+            if(next!=options.speed){
+                options.speed=next;options.save();
+                for(auto& c:rail.cards)c->duration=options.duration(175);
+            }
+            panel.refresh();return;
+        }
+        if(idx>=POSITION_FIRST&&idx<POSITION_FIRST+3){
+            Sides next=sideChoices[idx-POSITION_FIRST];
+            if(next!=options.sides){
+                options.sides=next;options.save();
+                if(enabled){
+                    rail.revealed=0;
+                    for(auto& i:model.items)i.fitted=false;
+                    apply();
+                }
+            }
+            panel.refresh();return;
+        }
+        if(idx>=ANGLE_FIRST&&idx<ANGLE_FIRST+3){
+            options.depth=idx-ANGLE_FIRST+1;
+            options.save();redraw();panel.refresh();return;
+        }
+        if(idx<1||idx>5)return;
+        bool& val=*options.option(idx);val=!val;
+        options.save();
+        if(enabled){
+            if(idx==1||idx==2){
+                for(auto& i:model.items){
+                    i.fitted=false;
+                    if(idx==2&&!val&&i.available&&i.changed){
+                        if(i.parked||IsIconic(i.hwnd)){
+                            auto p=i.original;
+                            p.flags=WPF_ASYNCWINDOWPLACEMENT|(i.original.showCmd==SW_SHOWMAXIMIZED?WPF_RESTORETOMAXIMIZED:0);
+                            p.showCmd=SW_SHOWMINNOACTIVE;
+                            SetWindowPlacement(i.hwnd,&p);i.changed=false;
+                            i.maximized=(p.flags&WPF_RESTORETOMAXIMIZED)!=0;
+                        }else desk.restore(i,true);
+                    }
+                }
+                rail.revealed=0;apply();
+            }else if(idx==3){
+                model.regroup(val);apply();
+            }else {
+                if(!options.motion)stopFlight();
+                redraw();
+            }
+        }
+        panel.refresh();
+    }
+    void command(UINT cmd,HWND source=nullptr){
+        if((cmd>=POSITION_FIRST&&cmd<POSITION_FIRST+3)||(cmd>=ANGLE_FIRST&&cmd<ANGLE_FIRST+3)||
+           (cmd>=DIRECTION_FIRST&&cmd<DIRECTION_FIRST+2)){
+            option(int(cmd));return;
+        }
+        switch(cmd){
+        case ACT_TOGGLE:setEnabled(!enabled);break;
+        case ACT_RECENT:{
+            auto v=model.recent();if(!v.empty())choose(model.group(v.front()).front()->hwnd,false);
+            break;
+        }
+        case ACT_DETACH:detach(source);break;
+        case ACT_TILE:desk.tile(options);settledSoon();break;
+        case ACT_DESKTOP:
+            if(model.active){model.select(nullptr);apply();}else command(ACT_RECENT);
+            break;
+        case ACT_OPTIONS:panel.open(frame);break;
+        case ACT_EXIT:PostMessage(host,WM_CLOSE,0,0);break;
+        case ACT_ADD:choose(source,true);break;
+        case ACT_MOVE:if(auto i=model.get(source))transfer(source,otherSide(i->side));break;
+        case ACT_AUTO:transfer(source,0);break;
+        case ACT_SPLIT:
+            if(auto i=model.get(source)){model.split(i->group);apply();}
+            break;
+        case ACT_SELECT:choose(source,false);break;
+        case ACT_FOCUS:if(model.focus)choose(model.focus,false);break;
+        }
+    }
+    static wstring menuLabel(Item* i){
+        auto s=i->title.substr(0,52);
+        if(i->title.size()>52)s+=L"…";
+        for(auto& c:s)if(c==L'&'||c==L'\t'||c==L'\n'||c==L'\r')c=L' ';
+        return s;
+    }
+    void menu(HWND from=nullptr){
+        if(menuOpen)return;
+        menuOpen=true;
+        HMENU m=CreatePopupMenu();
+        auto entry=[&](UINT id,const wchar_t* label,bool allow=true){
+            AppendMenu(m,MF_STRING|(allow?0:MF_GRAYED),id,label);
+        };
+        auto line=[&](){AppendMenu(m,MF_SEPARATOR,0,nullptr);};
+        vector<HWND> slots,recent;
+        auto i=model.get(from);
+        if(i){
+            entry(ACT_SELECT,L"切换到此组");SetMenuDefaultItem(m,ACT_SELECT,FALSE);
+            entry(ACT_ADD,L"加入当前组\tShift + 点按",model.active!=0);
+            if(options.sides==Both){
+                entry(ACT_MOVE,i->side==Left?L"固定到右侧":L"固定到左侧");
+                if(i->pinned)entry(ACT_AUTO,L"恢复自动分配");
+            }
+            auto members=model.group(i->group);
+            if(members.size()>1){
+                entry(ACT_SPLIT,L"拆分为独立窗口");line();
+                for(auto item:members){
+                    entry(ACT_WINDOW+UINT(slots.size()),menuLabel(item).c_str());
+                    slots.push_back(item->hwnd);
+                }
+            }
+            line();
+        }
+        entry(ACT_TOGGLE,enabled?(primaryKey?L"暂停并还原\tCtrl + Alt + 空格":L"暂停并还原"):
+            (primaryKey?L"开启台前调度\tCtrl + Alt + 空格":L"开启台前调度"));
+        if(enabled){
+            auto groups=model.recent();
+            entry(ACT_DESKTOP,model.active?L"显示桌面":L"返回最近一组",model.active||!groups.empty());
+            if(model.group(model.active).size()>1){
+                entry(ACT_TILE,L"平铺当前组");
+                entry(ACT_DETACH,detachKey?L"将当前窗口移出组\tCtrl + Alt + G":L"将当前窗口移出组");
+            }
+            if(!groups.empty()){
+                HMENU sub=CreatePopupMenu();
+                for(auto id:groups){
+                    auto items=model.group(id);auto name=menuLabel(items[0]);
+                    if(items.size()>1)name+=L"  ("+std::to_wstring(items.size())+L")";
+                    AppendMenu(sub,MF_STRING,ACT_GROUPS+UINT(recent.size()),name.c_str());
+                    recent.push_back(items[0]->hwnd);
+                }
+                AppendMenu(m,MF_POPUP,(UINT_PTR)sub,L"最近使用的窗口");
+            }
+        }
+        line();
+        HMENU pos=CreatePopupMenu(),angle=CreatePopupMenu();
+        for(int k=0;k<3;k++){
+            AppendMenu(pos,MF_STRING,POSITION_FIRST+k,sideLabels[k]);
+            AppendMenu(angle,MF_STRING,ANGLE_FIRST+k,angleLabels[k]);
+        }
+        CheckMenuRadioItem(pos,POSITION_FIRST,POSITION_FIRST+2,POSITION_FIRST+choiceIndex(options.sides),MF_BYCOMMAND);
+        CheckMenuRadioItem(angle,ANGLE_FIRST,ANGLE_FIRST+2,ANGLE_FIRST+options.depth-1,MF_BYCOMMAND);
+        AppendMenu(m,MF_POPUP,(UINT_PTR)pos,L"侧栏位置");
+        AppendMenu(m,MF_POPUP,(UINT_PTR)angle,L"立体角度");
+        auto direction=CreatePopupMenu();
+        for(int i=0;i<2;i++)AppendMenu(direction,MF_STRING,DIRECTION_FIRST+i,directionLabels[i]);
+        CheckMenuRadioItem(direction,DIRECTION_FIRST,DIRECTION_FIRST+1,DIRECTION_FIRST+!options.outerNear,MF_BYCOMMAND);
+        AppendMenu(m,MF_POPUP,(UINT_PTR)direction,L"景深方向");
+        HMENU speed=CreatePopupMenu();
+        for(int rate:{50,75,100,125,150,175,200}){
+            auto text=speedLabel(rate);
+            if(rate==100)text+=L"    默认";
+            AppendMenu(speed,MF_STRING|(rate==options.speed?MF_CHECKED:0),SPEED_BASE+rate,text.c_str());
+        }
+        auto label=L"动画速率    "+speedLabel(options.speed);
+        AppendMenu(m,MF_POPUP|(options.motion?0:MF_GRAYED),(UINT_PTR)speed,label.c_str());
+        entry(ACT_OPTIONS,L"台前调度设置…");entry(ACT_EXIT,L"退出并还原");
+        POINT p=mouse();SetForegroundWindow(host);
+        UINT cmd=TrackPopupMenuEx(m,TPM_RIGHTBUTTON|TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,host,nullptr);
+        DestroyMenu(m);PostMessage(host,WM_NULL,0,0);menuOpen=false;
+        if(cmd>=SPEED_BASE+speedMin&&cmd<=SPEED_BASE+speedMax)option((int)cmd);
+        else if(cmd>=ACT_WINDOW && cmd-ACT_WINDOW<slots.size())choose(slots[cmd-ACT_WINDOW],false);
+        else if(cmd>=ACT_GROUPS&&cmd-ACT_GROUPS<recent.size())choose(recent[cmd-ACT_GROUPS],false);
+        else if(cmd)command(cmd,cmd==ACT_DETACH?nullptr:from);
+        schedule();
+    }
+    void screenChanged(){
+        BOOL animate=TRUE;
+        SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animate,0);systemMotion=animate;
+        auto prior=frame;
+        frame.read();
+        if(enabled&&(frame.dpi!=prior.dpi||!EqualRect(&frame.work,&prior.work))){
+            desk.scan(options.together);
+            for(auto& i:model.items)i.fitted=false;
+            rail.hide();apply();
+        }
+        if(IsWindowVisible(panel.window))panel.open(frame);
+        schedule();
+    }
+    void timer(UINT t){
+        if(t==T_FLIGHT){if(!flight.step())KillTimer(host,t);return;}
+        KillTimer(host,t);
+        switch(t){
+        case T_SYNC:syncPending=false;sync();break;
+        case T_RETRACT:{
+            auto hit=frame.edgeAt(mouse(),rail.revealed,frame.lane()+frame.px(12));
+            if(rail.busy()||menuOpen||hit){
+                if(rail.revealed)SetTimer(host,T_RETRACT,430,nullptr);
+            }else {rail.revealed=0;redraw();}
+            break;
+        }
+        case T_SETTLE:{
+            auto front=GetForegroundWindow();
+            if(pendingFocus&&IsWindow(pendingFocus)&&!IsIconic(pendingFocus)&&
+               (pidOf(front)==GetCurrentProcessId()||!front||shellDesktop(front)))
+                SetForegroundWindow(pendingFocus);
+            pendingFocus=nullptr;quietUntil=0;sync();break;
+        }
+        case T_DISPLAY:screenChanged();break;
+        case T_TRAY:tray(true);break;
+        }
+    }
+    void start(){
+        current=this;
+        registerType(controlType,proc);
+        registerType(Flight::type,[](HWND w,UINT msg,WPARAM wp,LPARAM lp)->LRESULT{
+            if(msg==WM_NCHITTEST)return HTTRANSPARENT;
+            if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
+            return DefWindowProc(w,msg,wp,lp);
+        });
+        host=CreateWindowEx(WS_EX_TOOLWINDOW,controlType,brand,WS_POPUP,0,0,1,1,nullptr,nullptr,module,nullptr);
+        taskbarCreated=RegisterWindowMessage(L"TaskbarCreated");
+        frame.read();
+        BOOL animate=TRUE;SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animate,0);systemMotion=animate;
+        panel.init(host,&options);rail.init(host);
+#ifndef STAGELITE_QA
+        options.load();
+        primaryKey=RegisterHotKey(host,ACT_TOGGLE,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE);
+        panel.hotkey=primaryKey;
+        setEnabled(true);
+        if(options.first||!trayAdded){
+            options.save();
+            panel.open(frame);
+        }
+#endif
+    }
+    void stop(){
+        if(ending)return;
+        ending=true;setEnabled(false);tray(false);
+        if(primaryKey)UnregisterHotKey(host,ACT_TOGGLE);
+        rail.hide();DestroyWindow(host);current=nullptr;
+    }
+    LRESULT state(WPARAM field)const{
+        switch(field){
+        case instance::Version:return 2;
+        case instance::Revision:return 1;
+        case instance::OuterNear:return options.outerNear;
+        case instance::Enabled:return enabled;
+        case instance::ShelfMode:return options.sides;
+        case instance::Angle:return tiltAngle(options.depth);
+        case instance::Rate:return options.speed;
+        case instance::Motion:return options.motion&&systemMotion;
+        case instance::LeftCount:case instance::RightCount:case instance::DirectCount:{
+            int count=0;
+            for(auto& card:rail.cards){
+                if(field==instance::DirectCount)count+=card->pages[0].projected;
+                else count+=card->side==(field==instance::LeftCount?Left:Right);
+            }
+            return count;
+        }
+        default:return 0;
+        }
+    }
+    static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+        auto a=current;
+        if(!a||!a->host)return DefWindowProc(w,msg,wp,lp);
+        if(a->taskbarCreated&&msg==a->taskbarCreated){
+            a->trayAdded=false;a->trayRetries=0;a->tray(true);return 0;
+        }
+        switch(msg){
+        case instance::inspect:return a->state(wp);
+        case MSG_TRAY:
+            if(lp==WM_RBUTTONUP||lp==WM_CONTEXTMENU)a->menu();
+            else if(lp==WM_LBUTTONUP||lp==NIN_SELECT||lp==NIN_KEYSELECT)a->panel.open(a->frame);
+            return 0;
+        case WM_TIMER:a->timer(UINT(wp));return 0;
+        case WM_HOTKEY:case WM_COMMAND:
+            if(msg==WM_COMMAND&&LOWORD(wp)==ACT_DETACH)a->detach((HWND)lp,HIWORD(wp));
+            else a->command(LOWORD(wp),msg==WM_COMMAND?(HWND)lp:nullptr);
+            return 0;
+        case MSG_TRANSFER:a->transfer((HWND)wp,Sides(lp));return 0;
+        case MSG_PICK:case MSG_JOIN:{
+            POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+            a->choose((HWND)wp,msg==MSG_JOIN,lp?&p:nullptr);
+            return 0;
+        }
+        case MSG_MENU:a->menu((HWND)wp);return 0;
+        case MSG_PANEL:a->option(int(wp));return 0;
+        case MSG_OTHER:a->panel.open(a->frame);return 0;
+        case MSG_EDGE:
+            if(a->enabled&&!a->desk.suspended&&(wp&a->options.sides)&&!(wp&a->rail.revealed)){
+                a->rail.revealed=Sides(wp);a->redraw();
+            }return 0;
+        case MSG_WHEEL:a->rail.offset[sideIndex(Sides(lp))]+=wp?1:-1;a->redraw();return 0;
+        case WM_DPICHANGED:case WM_SETTINGCHANGE:case WM_DISPLAYCHANGE:
+            SetTimer(w,T_DISPLAY,300,nullptr);return 0;
+        case WM_QUERYENDSESSION:return TRUE;
+        case WM_ENDSESSION:if(!wp)return 0;[[fallthrough]];
+        case WM_CLOSE:a->stop();PostQuitMessage(0);return 0;
+        }
+        return DefWindowProc(w,msg,wp,lp);
+    }
+};
+
+#ifndef STAGELITE_QA
+int WINAPI wWinMain(HINSTANCE handle,HINSTANCE,PWSTR args,int){
+    module=handle;
+    instance::Single single;
+    if(!single.acquire(args,MSG_OTHER))return 0;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    gp::GdiplusStartupInput input;ULONG_PTR token=0;gp::GdiplusStartup(&token,&input,nullptr);
+    INITCOMMONCONTROLSEX controls{sizeof controls,ICC_WIN95_CLASSES};InitCommonControlsEx(&controls);
+    Manager app;app.start();
+    MSG msg{};
+    while(GetMessage(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}
+    app.stop();gp::GdiplusShutdown(token);CoUninitialize();
+    return 0;
+}
+#endif
