@@ -14,6 +14,9 @@ struct Item {
     RECT last{};
     bool available=true;  // belongs to the current virtual desktop
     bool manual=false;    // user explicitly assigned a group
+    bool optedIn=false;   // explicit approval of this HWND only
+    bool previewOnly=false; // no automatic window operations across integrity levels
+    bool dismissed=false; // still tracked for restore, omitted only from the shelf
     bool parked=false;    // minimized by us, never inferred from IsIconic alone
     bool fitted=false;
     bool changed=false;
@@ -34,7 +37,7 @@ struct Model {
     }
     vector<Item*> ordered(){
         vector<Item*> v;
-        for(auto& i:items)if(i.available)v.push_back(&i);
+        for(auto& i:items)if(i.available&&!i.dismissed)v.push_back(&i);
         std::stable_sort(v.begin(),v.end(),[](Item* a,Item* b){return a->when>b->when;});
         return v;
     }
@@ -50,9 +53,9 @@ struct Model {
         return v;
     }
     Group newGroup(const Item& add,bool together){
-        if(together && !add.app.empty())
+        if(together && !add.app.empty()&&!add.previewOnly)
             for(auto& i:items)
-                if(&i!=&add && i.available && i.group && !i.manual && i.app==add.app)return i.group;
+                if(&i!=&add && i.available && i.group && !i.manual && !i.previewOnly&&i.app==add.app)return i.group;
         return ++counter;
     }
     void add(Item i,bool together){
@@ -64,6 +67,21 @@ struct Model {
     }
     void assign(Group id,Sides side,bool pin=false){
         for(auto& i:items)if(i.group==id){i.side=side;i.pinned=pin;}
+    }
+    // Grouping can combine unrelated apps. Dismiss the front app on this
+    // card only. All HWNDs stay tracked, so a rescan cannot recreate the card.
+    bool dismiss(HWND lead){
+        auto target=get(lead);
+        if(!target||!target->available||target->dismissed||target->group==active)return false;
+        auto members=group(target->group);
+        if(members.empty()||members.front()!=target)return false;
+        for(auto i:members)if(i==target||(!target->app.empty()&&i->app==target->app))
+            i->dismissed=true;
+        return true;
+    }
+    void returnApp(Item& target){
+        for(auto& i:items)if(i.available&&i.group==target.group&&
+            (&i==&target||(!target.app.empty()&&i.app==target.app)))i.dismissed=false;
     }
     void select(Item* i){
         // When a window is taken off a shelf, the outgoing group takes the
@@ -117,6 +135,7 @@ struct Model {
     }
     void merge(Group from,Group to){
         if(!from||!to||from==to)return;
+        for(auto& i:items)if(i.previewOnly&&(i.group==from||i.group==to))return;
         auto keep=group(to);if(keep.empty())return;
         auto side=keep.front()->side;bool pinned=keep.front()->pinned;
         for(auto& i:items)if(i.available&&(i.group==from||i.group==to)){

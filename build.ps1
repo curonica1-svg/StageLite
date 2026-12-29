@@ -6,7 +6,7 @@ try {
     $common = @('-std=c++17','-DUNICODE','-D_UNICODE','-finput-charset=UTF-8','-Wall','-Wextra',
         '-Os','-fno-rtti','-fno-exceptions','-ffunction-sections','-fdata-sections','-static','-s',
         '-Wl,--gc-sections','-Wl,--nxcompat','-Wl,--dynamicbase','-Wl,--high-entropy-va')
-    $libs = @('-lgdiplus','-lgdi32','-ldwmapi','-ldcomp','-lcomctl32','-lole32','-lshell32','-luser32','-ladvapi32')
+    $libs = @('-lgdiplus','-lgdi32','-ldwmapi','-ldcomp','-lcomctl32','-lole32','-lshell32','-luser32','-ladvapi32','-luuid','-lwinhttp')
     if (-not $TestsOnly -or -not (Test-Path -LiteralPath build/app.o)) {
         & g++ @common tools/icon.cpp -o build/icon.exe -lgdiplus -lgdi32 -lole32
         if ($LASTEXITCODE) {throw 'Icon builder compile failed'}

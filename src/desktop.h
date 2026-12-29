@@ -1,5 +1,5 @@
 #pragma once
-#include "model.h"
+#include "discovery.h"
 
 #ifdef STAGELITE_QA
 inline DWORD fixturePid=0;
@@ -8,9 +8,9 @@ inline DWORD fixturePid=0;
 inline Icon iconFor(HWND w,const wstring& path){
     HICON icon=nullptr;
     DWORD_PTR result=0;
-    if(SendMessageTimeout(w,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,35,&result))
+    if(w&&SendMessageTimeout(w,WM_GETICON,ICON_BIG,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,35,&result))
         icon=(HICON)result;
-    if(!icon)icon=(HICON)GetClassLongPtr(w,GCLP_HICON);
+    if(!icon&&w)icon=(HICON)GetClassLongPtr(w,GCLP_HICON);
     HICON copy=icon?CopyIcon(icon):nullptr;
     if(!copy && !path.empty() && path.find(L":\\")!=wstring::npos){
         SHFILEINFO info{};
@@ -20,64 +20,6 @@ inline Icon iconFor(HWND w,const wstring& path){
     if(!copy)copy=CopyIcon(LoadIcon(nullptr,IDI_APPLICATION));
     return Icon(copy,[](HICON h){if(h)DestroyIcon(h);});
 }
-inline DWORD integrity(HANDLE process){
-    HANDLE token=nullptr;
-    if(!OpenProcessToken(process,TOKEN_QUERY,&token))return 0;
-    alignas(TOKEN_MANDATORY_LABEL) BYTE buf[256]{};DWORD n=0,rid=0;
-    if(GetTokenInformation(token,TokenIntegrityLevel,buf,sizeof buf,&n)){
-        auto sid=((TOKEN_MANDATORY_LABEL*)buf)->Label.Sid;
-        rid=*GetSidSubAuthority(sid,*GetSidSubAuthorityCount(sid)-1);
-    }
-    CloseHandle(token);return rid;
-}
-inline wstring appFor(HWND w,DWORD pid){
-    HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-    if(!p)return {};
-    static DWORD own=integrity(GetCurrentProcess());
-    DWORD level=integrity(p);
-    wchar_t buffer[2048]{}; DWORD count=2048;
-    bool got=level && level<=own && QueryFullProcessImageName(p,0,buffer,&count);
-    CloseHandle(p);
-    if(!got)return {};
-    CharLowerBuff(buffer,count);
-    wstring path=buffer;
-    auto name=path.substr(path.find_last_of(L"\\")+1);
-    for(auto s:{L"startmenuexperiencehost.exe",L"shellexperiencehost.exe",L"searchhost.exe",
-                L"textinputhost.exe",L"widgetservice.exe",L"widgets.exe",L"lockapp.exe",
-                L"systemsettingsadminflows.exe",L"tabtip.exe",L"snippingtooloverlay.exe"})
-        if(name==s)return {};
-    if(name==L"applicationframehost.exe" || name==L"dllhost.exe" || name==L"rundll32.exe")
-        return path+L"#"+std::to_wstring((uintptr_t)w);
-#ifdef STAGELITE_QA
-    path+=L"#"+std::to_wstring((uintptr_t)GetProp(w,L"FixtureApp"));
-#endif
-    return path;
-}
-inline bool shellDesktop(HWND w){
-    if(!w)return false;
-    auto name=classOf(w);
-    return w==GetShellWindow() || name==L"Progman" || name==L"WorkerW";
-}
-inline bool eligibleBasics(HWND w){
-    auto ex=GetWindowLongPtr(w,GWL_EXSTYLE);
-    auto style=GetWindowLongPtr(w,GWL_STYLE);
-    if(ex&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST))return false;
-    if((style&WS_CHILD)||!(style&WS_MINIMIZEBOX))return false;
-    if((style&WS_CAPTION)!=WS_CAPTION && !(style&WS_THICKFRAME) && !(ex&WS_EX_APPWINDOW))return false;
-    if(GetWindow(w,GW_OWNER) && !(ex&WS_EX_APPWINDOW))return false;
-    auto name=classOf(w);
-    for(auto s:{L"Progman",L"WorkerW",L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd",L"#32770",
-                L"Windows.UI.Core.CoreWindow",L"TaskManagerWindow",
-                L"MultitaskingViewFrame",L"ApplicationManager_ImmersiveShellWindow",L"tooltips_class32"})
-        if(name==s)return false;
-    return true;
-}
-inline bool coversDisplay(HWND w,const Screen& s){
-    if(!w||!IsWindowVisible(w)||IsIconic(w)||IsZoomed(w)||shellDesktop(w))return false;
-    auto r=bounds(w);auto a=s.full;
-    return r.left<=a.left && r.top<=a.top && r.right>=a.right && r.bottom>=a.bottom;
-}
-
 struct Desktop {
     Screen screen;
     Model model;
@@ -93,23 +35,63 @@ struct Desktop {
     bool local(HWND w)const{
         return MonitorFromWindow(w,MONITOR_DEFAULTTONULL)==screen.monitor;
     }
-    bool discover(HWND w,bool together){
-        if(!permitted(w)||!IsWindowVisible(w)||!local(w)||cloaked(w)||!eligibleBasics(w))return false;
+    WindowCheck inspect(HWND w,HWND front=nullptr,bool details=false)const{
+        WindowCheck c;
+        if(!w||!IsWindow(w)||!permitted(w)||!IsWindowVisible(w))return c;
+        c.pid=pidOf(w);c.kind=classOf(w);
+        c.style=DWORD(GetWindowLongPtr(w,GWL_STYLE));
+        c.ex=DWORD(GetWindowLongPtr(w,GWL_EXSTYLE));
+        c.owner=GetWindow(w,GW_OWNER);
+        if(isShellClass(c.kind)||shellDesktop(w)){
+            c.status=WindowStatus::System;return c;
+        }
+        if((c.ex&WS_EX_NOACTIVATE)||(c.style&WS_CHILD)){
+            c.status=WindowStatus::Inactive;return c;
+        }
+        if(cloaked(w)){c.status=WindowStatus::Hidden;return c;}
+        c.area=IsIconic(w)?screen.toScreen(placement(w).rcNormalPosition):bounds(w);
+        bool large=width(c.area)>=screen.px(220)&&height(c.area)>=screen.px(120);
+        if(!local(w))c.status=WindowStatus::Secondary;
+        else if(width(c.area)<screen.px(128)||height(c.area)<screen.px(70))
+            c.status=WindowStatus::Small;
+        else if(coversDisplay(w,screen))c.status=WindowStatus::Fullscreen;
+        else c.status=classify(c,c.owner&&IsWindowVisible(c.owner),c.owner&&pidOf(c.owner)==c.pid,
+                               GetWindowTextLength(w)>0,front==w,large);
+        // Only inspect other processes for actual candidates or an on-demand report.
+        if(c.status==WindowStatus::Ready||details){
+            auto access=identify(w,c);
+            if(access!=WindowStatus::Ready)c.status=access;
+            if((c.allowed(true)||c.previewOnly)&&(!IsWindowEnabled(w)||IsHungAppWindow(w))){
+                c.status=WindowStatus::Busy;c.previewOnly=false;
+            }
+        }
+        return c;
+    }
+    bool discover(HWND w,bool together,HWND front=nullptr,bool consent=false){
+        auto c=inspect(w,front,consent);
+        if((!c.allowed(consent)&&(!c.previewOnly||consent))||!c.pid||c.app.empty())return false;
         Item i;
-        i.hwnd=w;i.pid=pidOf(w);i.title=titleOf(w);
-        if(i.title.empty())return false;
-        i.original=placement(w);
-        i.last=IsIconic(w)?screen.toScreen(i.original.rcNormalPosition):bounds(w);
-        if(width(i.last)<screen.px(128)||height(i.last)<screen.px(70))return false;
-        i.app=appFor(w,i.pid);if(i.app.empty())return false;
-        i.icon=iconFor(w,i.app);
-        i.maximized=IsZoomed(w) || (IsIconic(w)&&(i.original.flags&WPF_RESTORETOMAXIMIZED));
+        i.hwnd=w;i.pid=c.pid;i.title=titleOf(w);
+        if(i.title.empty())i.title=c.name;
+        i.original=placement(w);i.last=c.area;i.app=std::move(c.app);
+        i.optedIn=consent;i.previewOnly=c.previewOnly;
+        i.icon=iconFor(i.previewOnly?nullptr:w,i.app);
+        if(!i.valid()||!IsWindowVisible(w)||!local(w))return false;
+        i.maximized=IsZoomed(w)||(IsIconic(w)&&(i.original.flags&WPF_RESTORETOMAXIMIZED));
         model.add(std::move(i),together);return true;
+    }
+    static bool retain(const Item& i){
+        auto w=i.hwnd;
+        auto ex=GetWindowLongPtr(w,GWL_EXSTYLE);
+        if((ex&(WS_EX_NOACTIVATE|WS_EX_TOPMOST))||(GetWindowLongPtr(w,GWL_STYLE)&WS_CHILD))return false;
+        if((ex&WS_EX_TOOLWINDOW)&&!i.optedIn)return false;
+        HWND owner=GetWindow(w,GW_OWNER);
+        return !owner||(ex&WS_EX_APPWINDOW)||(!IsWindowVisible(owner)&&pidOf(owner)==i.pid);
     }
     // Restoring a background window must not steal focus from the foreground app.
     void restore(Item& i,bool geometry){
         HWND w=i.hwnd;
-        if(!i.valid()||!IsWindowVisible(w))return;
+        if(i.previewOnly||!i.valid()||!IsWindowVisible(w))return;
         bool iconic=IsIconic(w)!=FALSE;
         if(geometry&&i.changed && local(w)){
             auto p=i.original;
@@ -130,13 +112,13 @@ struct Desktop {
     void release(){
         HWND prior=GetForegroundWindow();
         auto v=model.ordered();
-        for(auto& i:model.items)if(!i.available)restore(i,true);
+        for(auto& i:model.items)if(!i.available||i.dismissed)restore(i,true);
         for(auto it=v.rbegin();it!=v.rend();++it)restore(**it,true);
-        if(prior&&IsWindowVisible(prior)&&!IsIconic(prior)&&model.get(prior))
+        if(prior&&IsWindowVisible(prior)&&!IsIconic(prior)&&model.get(prior)&&!model.get(prior)->previewOnly)
             SetForegroundWindow(prior);
         model={};suspended=false;inMove=false;
     }
-    void scan(bool together){
+    void scan(bool together,HWND front=nullptr){
         auto& v=model.items;
         v.erase(std::remove_if(v.begin(),v.end(),[&](Item& i){
             if(!i.valid()||!IsWindowVisible(i.hwnd))return true;
@@ -146,11 +128,12 @@ struct Desktop {
             }
             i.available=!cloaked(i.hwnd);
             if(!i.available)return false;
-            if(!eligibleBasics(i.hwnd)){
+            if(!retain(i)){
                 if(i.parked)restore(i,false);
                 return true;
             }
             if(!IsIconic(i.hwnd)){
+                if(!i.previewOnly||front==i.hwnd)i.dismissed=false;
                 i.parked=false;
                 i.last=bounds(i.hwnd);
                 i.maximized=IsZoomed(i.hwnd);
@@ -163,8 +146,12 @@ struct Desktop {
             if(IsWindowVisible(w))((vector<HWND>*)data)->push_back(w);
             return TRUE;
         },(LPARAM)&windows);
+        // Some hosted windows are reported by a foreground event before
+        // EnumWindows exposes the top-level handle.
+        if(front&&GetAncestor(front,GA_ROOT)==front&&std::find(windows.begin(),windows.end(),front)==windows.end())
+            windows.insert(windows.begin(),front);
         for(auto it=windows.rbegin();it!=windows.rend();++it){
-            if(!model.get(*it))discover(*it,together);
+            if(!model.get(*it))discover(*it,together,front);
         }
         auto current=model.get(model.focus);
         if(!current||!current->available){
@@ -175,7 +162,7 @@ struct Desktop {
     Item* foreground(HWND w){
         Item* i=model.get(w);
         if(!i)i=model.get(root(w));
-        return i&&i->available&&!IsIconic(i->hwnd)?i:nullptr;
+        return i&&i->available&&!i->dismissed&&!IsIconic(i->hwnd)?i:nullptr;
     }
     Item* visibleFirst(){
         for(auto i:model.ordered())if(!IsIconic(i->hwnd))return i;
@@ -183,7 +170,7 @@ struct Desktop {
     }
     void park(Item& i){
         HWND w=i.hwnd;
-        if(i.parked||!i.available||!i.valid()||IsIconic(w)||!IsWindowEnabled(w)||!IsWindowVisible(w))return;
+        if(i.previewOnly||i.parked||!i.available||!i.valid()||IsIconic(w)||!IsWindowEnabled(w)||!IsWindowVisible(w))return;
         if((GetWindowLongPtr(w,GWL_EXSTYLE)&WS_EX_TOPMOST)||coversDisplay(w,screen))return;
         if(IsHungAppWindow(w))return;
         i.maximized=IsZoomed(w);i.last=bounds(w);
@@ -191,7 +178,7 @@ struct Desktop {
         i.parked=ShowWindowAsync(w,SW_SHOWMINNOACTIVE)!=FALSE;
     }
     void position(Item& i,RECT target){
-        if(!i.valid()||!IsWindowEnabled(i.hwnd)||IsHungAppWindow(i.hwnd))return;
+        if(i.previewOnly||!i.valid()||!IsWindowEnabled(i.hwnd)||IsHungAppWindow(i.hwnd))return;
         auto p=placement(i.hwnd);
         p.flags=WPF_ASYNCWINDOWPLACEMENT;p.showCmd=SW_SHOWNOACTIVATE;
         p.rcNormalPosition=screen.toWork(target);
@@ -201,7 +188,7 @@ struct Desktop {
     }
     void reveal(Item& i,Options& options,int depth,bool explicitPick,POINT* drop=nullptr){
         HWND w=i.hwnd;
-        if(!i.valid()||!IsWindowVisible(w))return;
+        if(i.previewOnly||!i.valid()||!IsWindowVisible(w))return;
         bool minimized=IsIconic(w);
         if(minimized&&!i.parked&&!explicitPick)return;
         bool fresh=!i.fitted && options.fit;
@@ -225,7 +212,7 @@ struct Desktop {
     void arrange(Options& options,bool explicitPick=false,POINT* drop=nullptr){
         if(suspended||inMove)return;
         auto members=model.group(model.active);
-        for(auto& i:model.items)if(i.group!=model.active)park(i);
+        for(auto& i:model.items)if(!i.dismissed&&i.group!=model.active)park(i);
         int n=0;
         for(auto it=members.rbegin();it!=members.rend();++it){
             auto& i=**it;

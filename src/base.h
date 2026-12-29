@@ -28,6 +28,7 @@ using std::lround;
 namespace gp = Gdiplus;
 inline HINSTANCE module;
 inline constexpr wchar_t brand[] = L"轻台 · 台前调度";
+inline constexpr wchar_t versionText[]=L"2.3.0";
 inline int width(RECT r) { return r.right-r.left; }
 inline int height(RECT r) { return r.bottom-r.top; }
 inline RECT rect(int x,int y,int w,int h) {return {x,y,x+w,y+h};}
@@ -120,6 +121,7 @@ struct Screen {
 };
 struct Options {
     bool recent=true, fit=true, together=true, desktop=true, motion=true,outerNear=true;
+    bool glass=false,pinch=true;
     Sides sides=Both;
     int depth=2,speed=100;
     int duration(int normal) const{return MulDiv(normal,100,snapSpeed(speed));}
@@ -146,6 +148,8 @@ struct Options {
         depth=int(GetPrivateProfileInt(L"Stage",L"Depth",2,path.c_str()));
         if(depth<1||depth>3)depth=2;
         outerNear=GetPrivateProfileInt(L"Stage",L"OuterNear",1,path.c_str())!=0;
+        glass=GetPrivateProfileInt(L"Stage",L"Glass",0,path.c_str())==1;
+        pinch=GetPrivateProfileInt(L"Stage",L"Pinch",1,path.c_str())!=0;
         speed=int(GetPrivateProfileInt(L"Stage",L"Speed",100,path.c_str()));
         speed=speed>=speedMin&&speed<=speedMax?snapSpeed(speed):100;
     }
@@ -160,6 +164,8 @@ struct Options {
         WritePrivateProfileString(L"Stage",L"Depth",std::to_wstring(depth).c_str(),path.c_str());
         WritePrivateProfileString(L"Stage",L"Speed",std::to_wstring(speed).c_str(),path.c_str());
         WritePrivateProfileString(L"Stage",L"OuterNear",outerNear?L"1":L"0",path.c_str());
+        WritePrivateProfileString(L"Stage",L"Glass",glass?L"1":L"0",path.c_str());
+        WritePrivateProfileString(L"Stage",L"Pinch",pinch?L"1":L"0",path.c_str());
     }
 };
 // Top-down, premultiplied BGRA store. Retained only while a frame is being painted.

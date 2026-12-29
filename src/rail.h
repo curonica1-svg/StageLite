@@ -1,10 +1,11 @@
 #pragma once
 #include "model.h"
 #include "perspective.h"
+#include "pinch.h"
 
 constexpr UINT MSG_PICK=WM_APP+11, MSG_JOIN=WM_APP+12, MSG_MENU=WM_APP+13;
 constexpr UINT MSG_EDGE=WM_APP+14, MSG_WHEEL=WM_APP+15;
-constexpr UINT MSG_TRANSFER=WM_APP+16;
+constexpr UINT MSG_TRANSFER=WM_APP+16,MSG_DISMISS=WM_APP+17;
 constexpr DWORD floating=WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE;
 inline constexpr wchar_t cardType[]=L"StageLite.Preview";
 inline constexpr wchar_t edgeType[]=L"StageLite.Edge";
@@ -121,6 +122,8 @@ struct Card {
     Sides side=Left,sides=Left;
     int depth=2;
     bool outerNear=true;
+    bool glass=false,pinchEnabled=false;
+    Pinch pinch;
     float open=0,startOpen=0;
     HWND owner{},overlay{},tip{};
     Screen screen{};
@@ -137,11 +140,35 @@ struct Card {
     ULONGLONG start=0;
     bool hover=false,motion=true,press=false,drag=false,shown=false;
     POINT down{};
+    bool owns(HWND w)const{
+        return w&&(w==overlay||w==pages[0].view||w==pages[1].view||w==pages[2].view);
+    }
+    void requestDismiss(){
+        if(pinchEnabled&&shown&&!press&&!drag&&owns(Pinch::hit()))
+            PostMessage(owner,MSG_DISMISS,(WPARAM)overlay,(LPARAM)lead);
+    }
     static LRESULT CALLBACK proc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
         if(msg==WM_NCCREATE)SetWindowLongPtr(w,GWLP_USERDATA,(LONG_PTR)((CREATESTRUCT*)lp)->lpCreateParams);
         auto self=(Card*)GetWindowLongPtr(w,GWLP_USERDATA);
         if(!self)return DefWindowProc(w,msg,wp,lp);
         switch(msg){
+        case WM_CREATE:
+            if(self->pinchEnabled)Pinch::enable(w,true);
+            return 0;
+        case WM_POINTERDOWN:case WM_POINTERUPDATE:case WM_POINTERUP:
+            if(self->pinchEnabled&&!self->press&&self->pinch.pointer(GET_POINTERID_WPARAM(wp)))
+                self->requestDismiss();
+            // Preserve Windows' own two-finger scrolling and input processing.
+            break;
+        case WM_POINTERCAPTURECHANGED:self->pinch.reset();break;
+        case WM_GESTURE:{
+            GESTUREINFO gi{};gi.cbSize=sizeof gi;
+            if(!self->pinchEnabled||!GetGestureInfo((HGESTUREINFO)lp,&gi)||gi.dwID!=GID_ZOOM)break;
+            if(!self->press&&self->pinch.scale(double(DWORD(gi.ullArguments)),(gi.dwFlags&GF_BEGIN)!=0))
+                self->requestDismiss();
+            if(gi.dwFlags&GF_END)self->pinch.reset();
+            CloseGestureInfoHandle((HGESTUREINFO)lp);return 0;
+        }
         case WM_CLOSE:return 0;
         case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
         case WM_MOUSEMOVE:
@@ -163,6 +190,11 @@ struct Card {
             if(wp==VK_ESCAPE&&self->press)self->drop(true);
             return 0;
         case WM_MOUSEWHEEL:
+            if((GET_KEYSTATE_WPARAM(wp)&MK_CONTROL)&&self->pinchEnabled){
+                if(!self->press&&self->pinch.wheel(GET_WHEEL_DELTA_WPARAM(wp),GetTickCount64()))
+                    self->requestDismiss();
+                return 0;
+            }
             PostMessage(self->owner,MSG_WHEEL,GET_WHEEL_DELTA_WPARAM(wp)<0,self->side);
             return 0;
         case WM_RBUTTONUP:
@@ -230,7 +262,7 @@ struct Card {
     }
     int px(int n)const{return screen.px(n);}
     static void decorate(gp::Graphics& g,const PageShape& page,int layer,Sides edge,
-                         int dpi,float focus){
+                         int dpi,float focus,bool glass=false){
         auto save=g.Save();g.TranslateTransform(float(page.box.left),float(page.box.top));
         gp::GraphicsPath outline;
         auto& proj=page.project;proj.path(outline,page.radius);
@@ -268,6 +300,20 @@ struct Card {
         g.FillPath(&tint,&outline);
         g.SetCompositingMode(gp::CompositingModeSourceOver);
         stroke((DWORD(123+int(106*focus))<<24)|0x00ffffff,max(1.f,(.85f+.5f*focus)*unit));
+        if(glass){
+            gp::LinearGradientBrush reflection(gp::PointF(0,0),gp::PointF(proj.w*.32f,proj.h),
+                gp::Color(0x42ffffff),gp::Color(0x0537a6ff));
+            gp::Color colors[]={gp::Color(0x49ffffff),gp::Color(0x0dffffff),gp::Color(0x00ffffff),gp::Color(0x1668bbff)};
+            float stops[]={0,.22f,.47f,1};
+            reflection.SetInterpolationColors(colors,stops,4);reflection.SetWrapMode(gp::WrapModeTileFlipXY);
+            g.FillPath(&reflection,&outline);
+            stroke(0x3cc7e8ff,3.8f*unit);
+            gp::LinearGradientBrush rim(gp::PointF(0,0),gp::PointF(proj.w*.54f,proj.h),
+                gp::Color(0xffffffff),gp::Color(0xc8def3ff));
+            gp::Color glints[]={gp::Color(0xffffffff),gp::Color(0x48ffffff),gp::Color(0xf8ecffff)};
+            float pos[]={0,.51f,1.f};rim.SetInterpolationColors(glints,pos,3);
+            gp::Pen edgeLight(&rim,1.45f*unit);g.DrawPath(&edgeLight,&outline);
+        }
         g.Restore(save);
     }
     void render(){
@@ -292,7 +338,7 @@ struct Card {
             gp::Bitmap bmp(cw,ch,cw*4,PixelFormat32bppPARGB,(BYTE*)s.pixels);
             gp::Graphics g(&bmp);g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
             g.Clear(0);
-            for(int k=decks-1;k>=0;k--)decorate(g,pages[k].shape,k,outerNear?side:otherSide(side),screen.dpi,open);
+            for(int k=decks-1;k>=0;k--)decorate(g,pages[k].shape,k,outerNear?side:otherSide(side),screen.dpi,open,glass);
             for(int j=0;j<count;j++){
                 int x=ix+j*space;
                 for(int d=3;d>=0;d--)rounded(g,x-d,iy+px(2)-d,size+d*2,size+d*2,size*.29f,0x17041123);
@@ -347,15 +393,22 @@ struct Card {
                 names.push_back(i->app);badges.push_back(i->icon);
             }
         }
+        if(lead!=ids[0]||pinchEnabled!=opts.pinch)pinch={};
+        if(pinchEnabled!=opts.pinch){
+            pinchEnabled=opts.pinch;
+            Pinch::enable(overlay,pinchEnabled);
+            for(auto& page:pages)Pinch::enable(page.view,pinchEnabled);
+        }
         lead=ids[0];auto nextTitle=group[0]->title.substr(0,74);
+        if(group[0]->previewOnly)nextTitle=L"仅预览  ·  "+nextTitle;
         if(group.size()>1)nextTitle+=L"   ·   "+std::to_wstring(group.size())+L" 个窗口";
         if(caption!=nextTitle){hideTip();caption=std::move(nextTitle);SetWindowText(overlay,caption.c_str());}
         bool newAnchor=!shown||side!=newSide||sides!=opts.sides;
-        bool dirty=newAnchor||windows!=ids||ratios!=aspects||screen.dpi!=frame.dpi||
+        bool dirty=newAnchor||windows!=ids||ratios!=aspects||screen.dpi!=frame.dpi||glass!=opts.glass||
                    screen.thumb()!=frame.thumb()||screen.lane()!=frame.lane()||
                    screen.pitch(sides)!=frame.pitch(opts.sides)||icons!=badges||depth!=opts.depth||outerNear!=opts.outerNear;
         side=newSide;sides=opts.sides;depth=opts.depth;
-        outerNear=opts.outerNear;
+        outerNear=opts.outerNear;glass=opts.glass;
         duration=opts.duration(175);
         screen=frame;motion=animated;windows=std::move(ids);icons=std::move(badges);aspects=std::move(ratios);
         decks=min(3,int(windows.size()));

@@ -2,11 +2,14 @@
 #include "rail.h"
 #include "panel.h"
 #include "instance.h"
+#include "inspector.h"
+#include "updates.h"
 
 constexpr UINT MSG_TRAY=WM_APP+23,MSG_OTHER=WM_APP+24;
-constexpr UINT T_SYNC=1,T_RETRACT=2,T_SETTLE=3,T_DISPLAY=4,T_TRAY=5,T_FLIGHT=6;
+constexpr UINT T_SYNC=1,T_RETRACT=2,T_SETTLE=3,T_DISPLAY=4,T_TRAY=5,T_FLIGHT=6,T_RECHECK=7;
 enum : UINT { ACT_TOGGLE=10,ACT_RECENT,ACT_DETACH,ACT_DESKTOP,ACT_TILE,ACT_OPTIONS,
-    ACT_EXIT,ACT_ADD,ACT_SPLIT,ACT_SELECT,ACT_FOCUS,ACT_MOVE,ACT_AUTO,ACT_GROUPS=100,ACT_WINDOW=2000 };
+    ACT_EXIT,ACT_ADD,ACT_SPLIT,ACT_SELECT,ACT_FOCUS,ACT_MOVE,ACT_AUTO,ACT_RESCAN,ACT_DISMISS,ACT_GROUPS=100,
+    ACT_WINDOW=2000,ACT_CHECK=12000 };
 #ifdef STAGELITE_QA
 constexpr auto controlType=L"StageLite.TestOwner";
 #else
@@ -19,6 +22,7 @@ struct Manager {
     Model& model=desk.model;
     Screen& frame=desk.screen;
     Rail rail;
+    PinchGuard pinchGuard;
     Flight flight;
     Options options;
     Panel panel;
@@ -49,6 +53,11 @@ struct Manager {
         if(ending||!enabled||syncPending)return;
         syncPending=SetTimer(host,T_SYNC,delay,nullptr)!=0;
     }
+    void revisit(){
+        // Let splash screens, delayed titles, and initially tiny frames settle.
+        // One deferred pass per burst of events, never an idle polling loop.
+        if(enabled&&!ending)SetTimer(host,T_RECHECK,1250,nullptr);
+    }
     static void CALLBACK event(HWINEVENTHOOK,DWORD e,HWND w,LONG obj,LONG child,DWORD,DWORD){
         auto a=current;
         if(!a||!a->enabled||a->ending)return;
@@ -76,6 +85,7 @@ struct Manager {
         }
         if(e==EVENT_SYSTEM_FOREGROUND){
             a->userDesktop=false;
+            if(!a->model.get(w)&&possibleMain(w)&&!shellDesktop(w))a->revisit();
             if(a->options.desktop&&shellDesktop(w)&&a->model.active && GetTickCount64()>=a->quietUntil){
                 POINT p=mouse();
                 a->userDesktop=inside(a->frame.work,p)&&shellDesktop(GetAncestor(WindowFromPoint(p),GA_ROOT));
@@ -89,7 +99,8 @@ struct Manager {
                 return;
             }
             if(e==EVENT_OBJECT_SHOW||e==EVENT_OBJECT_UNCLOAKED){
-                if(!(GetWindowLongPtr(w,GWL_STYLE)&WS_MINIMIZEBOX)||GetAncestor(w,GA_ROOT)!=w)return;
+                if(!possibleMain(w)&&!a->model.get(w))return;
+                if(!a->model.get(w))a->revisit();
             }else if(!a->model.get(w))return;
             if(e==EVENT_OBJECT_DESTROY&&w==a->moveSource){
                 a->desk.inMove=false;a->moveSource=nullptr;
@@ -136,7 +147,7 @@ struct Manager {
             watch(model.focus);
         }
         int windows=0;
-        for(auto& i:model.items)if(i.available)windows++;
+        for(auto& i:model.items)if(i.available&&!i.dismissed)windows++;
         int sets=int(model.recent().size())+(model.active?1:0);
         if(panel.enabled!=enabled||panel.windows!=windows||panel.sets!=sets){
             panel.enabled=enabled;panel.windows=windows;panel.sets=sets;panel.refresh();
@@ -169,7 +180,7 @@ struct Manager {
         }
         bool resume=desk.suspended;desk.suspended=false;
         auto old=model.focus;Group was=model.active;
-        desk.scan(options.together);
+        desk.scan(options.together,front);
         Item* target=desk.foreground(front);
         if(userDesktop&&options.desktop&&shellDesktop(front)&&model.active){
             userDesktop=false;model.select(nullptr);apply();return;
@@ -190,7 +201,7 @@ struct Manager {
         }else{
             // A new background window may have appeared without taking focus.
             bool newWindow=false;
-            for(auto& i:model.items)if(i.available&&!i.parked&&!IsIconic(i.hwnd)&&
+            for(auto& i:model.items)if(i.available&&!i.previewOnly&&!i.dismissed&&!i.parked&&!IsIconic(i.hwnd)&&
                 i.group!=model.active&&model.active&&!IsHungAppWindow(i.hwnd)&&IsWindowEnabled(i.hwnd)){
                 desk.park(i);newWindow|=i.parked;
             }
@@ -202,14 +213,14 @@ struct Manager {
         if(enabled==value)return;
         enabled=value;quietUntil=0;syncPending=false;pendingFocus=nullptr;userDesktop=false;
         if(enabled){
-            frame.read();install();sync(true);
+            frame.read();install();sync(true);revisit();
 #ifndef STAGELITE_QA
             recentKey=RegisterHotKey(host,ACT_RECENT,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_OEM_3);
             detachKey=RegisterHotKey(host,ACT_DETACH,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'G');
 #endif
         }else{
             uninstall();stopFlight();rail.hide();
-            for(UINT t:{T_SYNC,T_SETTLE,T_RETRACT})KillTimer(host,t);
+            for(UINT t:{T_SYNC,T_SETTLE,T_RETRACT,T_RECHECK})KillTimer(host,t);
             if(recentKey)UnregisterHotKey(host,ACT_RECENT);
             if(detachKey)UnregisterHotKey(host,ACT_DETACH);
             recentKey=detachKey=false;
@@ -223,6 +234,19 @@ struct Manager {
     void choose(HWND w,bool add,POINT* dest=nullptr){
         auto i=model.get(w);
         if(!enabled||!i||!i->available||!i->valid()||desk.suspended)return;
+        if(i->dismissed)model.returnApp(*i);
+        if(i->previewOnly){
+            // Only respond to an explicit switch. Let Windows decide whether
+            // activation is allowed. Never send commands to the target app.
+            if(add||dest||!IsWindowEnabled(w)||IsHungAppWindow(w))return;
+            if(IsIconic(w)&&!ShowWindowAsync(w,SW_RESTORE)){
+                MessageBox(host,L"Windows 未允许还原此管理员窗口。请从任务栏打开，"
+                              L"或在“通用与外观”中选择“兼容管理员应用”。",brand,MB_ICONINFORMATION|MB_TOPMOST);
+                redraw();return;
+            }
+            SetForegroundWindow(w);schedule(160);revisit();return;
+        }
+        if(auto active=model.get(model.focus);add&&active&&active->previewOnly)return;
         HWND previous=model.focus;Group before=model.active;
         bool zoom=options.motion&&systemMotion&&!add&&before&&i->group!=before&&
             !rail.cards.empty()&&previous&&!IsIconic(previous)&&IsWindowVisible(previous);
@@ -231,6 +255,20 @@ struct Manager {
         model.select(i);apply(true,dest);
         if(zoom&&flight.begin(rail,previous,before,origin,options)&&!SetTimer(host,T_FLIGHT,15,nullptr))
             flight.clear();
+    }
+    bool dismiss(HWND w){
+        auto i=model.get(w);
+        if(!enabled||ending||desk.suspended||menuOpen||rail.busy()||!i||!i->valid()||
+           (!i->previewOnly&&!IsIconic(w))||!model.dismiss(w))return false;
+        stopFlight();redraw();return true;
+    }
+    bool pinchAt(HWND overlay,HWND lead,HWND underCursor){
+        if(!options.pinch||rail.busy()||menuOpen)return false;
+        auto match=std::find_if(rail.cards.begin(),rail.cards.end(),[&](auto& c){
+            return c->overlay==overlay&&c->lead==lead&&c->owns(underCursor);
+        });
+        if(match==rail.cards.end()||!pinchGuard.accept(GetTickCount64()))return false;
+        return dismiss(lead);
     }
     void transfer(HWND w,Sides edge){
         auto i=model.get(w);
@@ -252,6 +290,33 @@ struct Manager {
     void option(int idx){
         if(idx==0){setEnabled(!enabled);return;}
         if(idx==6){PostMessage(host,WM_CLOSE,0,0);return;}
+        if(idx==OPT_GLASS||idx==OPT_PINCH){
+            if(idx==OPT_GLASS){options.glass=!options.glass;panel.material();}
+            else {options.pinch=!options.pinch;pinchGuard={};}
+            options.save();redraw();panel.refresh();return;
+        }
+        if(idx==OPT_STARTUP){
+            bool want=panel.startup.state()!=Startup::State::On;
+            bool changed=panel.startup.set(want);
+            panel.login=panel.startup.state();panel.refresh();
+#ifndef STAGELITE_QA
+            if(!changed)MessageBox(host,L"未能更改开机自启动。请检查当前用户的启动文件夹和轻台快捷方式。",
+                brand,MB_ICONWARNING|MB_TOPMOST);
+#else
+            (void)changed;
+#endif
+            return;
+        }
+        if(idx==OPT_ADMIN){
+            if(!panel.admin)instance::offerAdmin(host);
+            return;
+        }
+        if(idx==OPT_UPDATE){
+            if(panel.checking)return;
+            panel.checking=true;panel.refresh();
+            if(!updates::begin(host))PostMessage(host,updates::complete,0,updates::offline);
+            return;
+        }
         if(idx==DIRECTION_FIRST||idx==DIRECTION_FIRST+1){
             options.outerNear=idx==DIRECTION_FIRST;
             stopFlight();options.save();redraw();panel.refresh();return;
@@ -308,6 +373,7 @@ struct Manager {
         panel.refresh();
     }
     void command(UINT cmd,HWND source=nullptr){
+        if(cmd>=OPT_GLASS&&cmd<=OPT_UPDATE){option(int(cmd));return;}
         if((cmd>=POSITION_FIRST&&cmd<POSITION_FIRST+3)||(cmd>=ANGLE_FIRST&&cmd<ANGLE_FIRST+3)||
            (cmd>=DIRECTION_FIRST&&cmd<DIRECTION_FIRST+2)){
             option(int(cmd));return;
@@ -324,8 +390,10 @@ struct Manager {
             if(model.active){model.select(nullptr);apply();}else command(ACT_RECENT);
             break;
         case ACT_OPTIONS:panel.open(frame);break;
+        case ACT_RESCAN:revisit();sync(true);break;
         case ACT_EXIT:PostMessage(host,WM_CLOSE,0,0);break;
         case ACT_ADD:choose(source,true);break;
+        case ACT_DISMISS:dismiss(source);break;
         case ACT_MOVE:if(auto i=model.get(source))transfer(source,otherSide(i->side));break;
         case ACT_AUTO:transfer(source,0);break;
         case ACT_SPLIT:
@@ -341,6 +409,38 @@ struct Manager {
         for(auto& c:s)if(c==L'&'||c==L'\t'||c==L'\n'||c==L'\r')c=L' ';
         return s;
     }
+    bool tryEnroll(const InspectTarget& target){
+        if(!enabled||ending||desk.suspended||!target.valid())return false;
+        auto w=target.window;
+        if(model.get(w)||!desk.discover(w,options.together,nullptr,true))return false;
+        choose(w,false);
+        return true;
+    }
+    void explain(const InspectTarget& target){
+        if(!target.valid())return;
+        auto w=target.window;
+        auto c=desk.inspect(w,nullptr,true);
+        if(auto item=model.get(w);item&&item->dismissed&&(c.allowed(true)||c.previewOnly)&&!desk.suspended){
+            choose(w,false);return;
+        }
+        bool offer=enabled&&!desk.suspended&&c.allowed(true)&&!model.get(w);
+        bool elevated=enabled&&!panel.admin&&c.status==WindowStatus::Elevated;
+        auto msg=reportFor(c,windowState(desk,rail,options,w,c),offer);
+        if(elevated){
+            if(c.previewOnly)msg+=L"\n\n普通权限下可显示预览并请求切换，轻台不会自动最小化或调整此窗口。";
+            msg+=L"\n\n完整管理可用普通权限重新打开目标应用，或让轻台本次使用管理员权限。"
+                 L"\n\n查看兼容管理员应用选项吗？";
+        }
+        auto buttons=(offer||elevated)?MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION:MB_OK|MB_ICONINFORMATION;
+        menuOpen=true;
+        auto answer=MessageBox(host,msg.c_str(),L"轻台 2.3 · 窗口检查",buttons|MB_TOPMOST);
+        menuOpen=false;
+        if(elevated&&answer==IDYES){
+            panel.general=true;panel.open(frame);panel.focus=OPT_ADMIN;panel.keyboard=true;return;
+        }
+        if(offer&&answer==IDYES&&!tryEnroll(target))
+            MessageBox(host,L"窗口状态已改变，请重新检查。",brand,MB_ICONINFORMATION);
+    }
     void menu(HWND from=nullptr){
         if(menuOpen)return;
         menuOpen=true;
@@ -350,10 +450,13 @@ struct Manager {
         };
         auto line=[&](){AppendMenu(m,MF_SEPARATOR,0,nullptr);};
         vector<HWND> slots,recent;
+        vector<InspectTarget> inspected;
         auto i=model.get(from);
         if(i){
-            entry(ACT_SELECT,L"切换到此组");SetMenuDefaultItem(m,ACT_SELECT,FALSE);
-            entry(ACT_ADD,L"加入当前组\tShift + 点按",model.active!=0);
+            entry(ACT_SELECT,i->previewOnly?L"切换到此应用（仅预览）":L"切换到此组");SetMenuDefaultItem(m,ACT_SELECT,FALSE);
+            auto active=model.get(model.focus);
+            entry(ACT_ADD,L"加入当前组\tShift + 点按",!i->previewOnly&&active&&!active->previewOnly);
+            entry(ACT_DISMISS,options.pinch?L"从侧栏移出此应用\t双指捏合":L"从侧栏移出此应用",i->previewOnly||IsIconic(from));
             if(options.sides==Both){
                 entry(ACT_MOVE,i->side==Left?L"固定到右侧":L"固定到左侧");
                 if(i->pinned)entry(ACT_AUTO,L"恢复自动分配");
@@ -371,6 +474,15 @@ struct Manager {
         entry(ACT_TOGGLE,enabled?(primaryKey?L"暂停并还原\tCtrl + Alt + 空格":L"暂停并还原"):
             (primaryKey?L"开启台前调度\tCtrl + Alt + 空格":L"开启台前调度"));
         if(enabled){
+            HMENU inspect=makeInspector(desk,rail,options,inspected,ACT_RESCAN,ACT_CHECK);
+            AppendMenu(m,MF_POPUP,(UINT_PTR)inspect,L"窗口检查与手动加入");
+            HMENU removed=nullptr;
+            for(auto& item:model.items)if(item.available&&item.dismissed&&item.valid()){
+                if(!removed)removed=CreatePopupMenu();
+                AppendMenu(removed,MF_STRING,ACT_WINDOW+UINT(slots.size()),menuLabel(&item).c_str());
+                slots.push_back(item.hwnd);
+            }
+            if(removed)AppendMenu(m,MF_POPUP,(UINT_PTR)removed,L"已移出侧栏");
             auto groups=model.recent();
             entry(ACT_DESKTOP,model.active?L"显示桌面":L"返回最近一组",model.active||!groups.empty());
             if(model.group(model.active).size()>1){
@@ -410,11 +522,25 @@ struct Manager {
         }
         auto label=L"动画速率    "+speedLabel(options.speed);
         AppendMenu(m,MF_POPUP|(options.motion?0:MF_GRAYED),(UINT_PTR)speed,label.c_str());
+        HMENU more=CreatePopupMenu();
+        auto task=[&](UINT id,const wchar_t* title,bool on){
+            AppendMenu(more,MF_STRING|(on?MF_CHECKED:0),id,title);
+        };
+        task(OPT_GLASS,L"液态玻璃",options.glass);
+        task(OPT_PINCH,L"双指捏合移出侧栏",options.pinch);
+        panel.login=panel.startup.state();
+        task(OPT_STARTUP,panel.login==Startup::State::Moved?L"更新开机启动路径":L"开机自启动",panel.login==Startup::State::On);
+        AppendMenu(more,MF_STRING|(panel.admin?MF_GRAYED:0),OPT_ADMIN,
+                   panel.admin?L"已启用管理员兼容":L"兼容管理员应用…");
+        AppendMenu(m,MF_POPUP,(UINT_PTR)more,L"通用与外观");
+        line();
+        entry(OPT_UPDATE,panel.checking?L"正在检查更新…":L"检查更新…",!panel.checking);
         entry(ACT_OPTIONS,L"台前调度设置…");entry(ACT_EXIT,L"退出并还原");
         POINT p=mouse();SetForegroundWindow(host);
         UINT cmd=TrackPopupMenuEx(m,TPM_RIGHTBUTTON|TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,host,nullptr);
         DestroyMenu(m);PostMessage(host,WM_NULL,0,0);menuOpen=false;
         if(cmd>=SPEED_BASE+speedMin&&cmd<=SPEED_BASE+speedMax)option((int)cmd);
+        else if(cmd>=ACT_CHECK&&cmd-ACT_CHECK<inspected.size())explain(inspected[cmd-ACT_CHECK]);
         else if(cmd>=ACT_WINDOW && cmd-ACT_WINDOW<slots.size())choose(slots[cmd-ACT_WINDOW],false);
         else if(cmd>=ACT_GROUPS&&cmd-ACT_GROUPS<recent.size())choose(recent[cmd-ACT_GROUPS],false);
         else if(cmd)command(cmd,cmd==ACT_DETACH?nullptr:from);
@@ -438,6 +564,7 @@ struct Manager {
         KillTimer(host,t);
         switch(t){
         case T_SYNC:syncPending=false;sync();break;
+        case T_RECHECK:sync();break;
         case T_RETRACT:{
             auto hit=frame.edgeAt(mouse(),rail.revealed,frame.lane()+frame.px(12));
             if(rail.busy()||menuOpen||hit){
@@ -456,7 +583,7 @@ struct Manager {
         case T_TRAY:tray(true);break;
         }
     }
-    void start(){
+    void start(bool atLogin=false){
         current=this;
         registerType(controlType,proc);
         registerType(Flight::type,[](HWND w,UINT msg,WPARAM wp,LPARAM lp)->LRESULT{
@@ -469,15 +596,18 @@ struct Manager {
         frame.read();
         BOOL animate=TRUE;SystemParametersInfo(SPI_GETCLIENTAREAANIMATION,0,&animate,0);systemMotion=animate;
         panel.init(host,&options);rail.init(host);
+        panel.admin=instance::elevated();
 #ifndef STAGELITE_QA
         options.load();
         primaryKey=RegisterHotKey(host,ACT_TOGGLE,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,VK_SPACE);
         panel.hotkey=primaryKey;
         setEnabled(true);
-        if(options.first||!trayAdded){
+        if((options.first&&!atLogin)||!trayAdded){
             options.save();
             panel.open(frame);
         }
+#else
+        (void)atLogin;
 #endif
     }
     void stop(){
@@ -489,13 +619,26 @@ struct Manager {
     LRESULT state(WPARAM field)const{
         switch(field){
         case instance::Version:return 2;
-        case instance::Revision:return 1;
+        case instance::Revision:return instance::revision;
         case instance::OuterNear:return options.outerNear;
         case instance::Enabled:return enabled;
         case instance::ShelfMode:return options.sides;
         case instance::Angle:return tiltAngle(options.depth);
         case instance::Rate:return options.speed;
         case instance::Motion:return options.motion&&systemMotion;
+        case instance::PinchEnabled:return options.pinch;
+        case instance::GlassEnabled:return options.glass;
+        case instance::Administrator:return panel.admin;
+        case instance::LimitedCount:return std::count_if(model.items.begin(),model.items.end(),
+            [](const Item& i){return i.previewOnly&&i.available&&!i.dismissed;});
+        case instance::LimitedCards:{
+            int count=0;
+            for(auto& card:rail.cards){
+                auto i=model.get(card->lead);
+                if(i&&i->previewOnly&&card->pages[0].thumb)count++;
+            }
+            return count;
+        }
         case instance::LeftCount:case instance::RightCount:case instance::DirectCount:{
             int count=0;
             for(auto& card:rail.cards){
@@ -515,6 +658,14 @@ struct Manager {
         }
         switch(msg){
         case instance::inspect:return a->state(wp);
+        case updates::complete:
+            if(a->panel.checking&&!a->ending){
+                a->panel.checking=false;a->panel.refresh();
+#ifndef STAGELITE_QA
+                updates::show(w,int(lp));
+#endif
+            }
+            return 0;
         case MSG_TRAY:
             if(lp==WM_RBUTTONUP||lp==WM_CONTEXTMENU)a->menu();
             else if(lp==WM_LBUTTONUP||lp==NIN_SELECT||lp==NIN_KEYSELECT)a->panel.open(a->frame);
@@ -525,6 +676,7 @@ struct Manager {
             else a->command(LOWORD(wp),msg==WM_COMMAND?(HWND)lp:nullptr);
             return 0;
         case MSG_TRANSFER:a->transfer((HWND)wp,Sides(lp));return 0;
+        case MSG_DISMISS:a->pinchAt((HWND)wp,(HWND)lp,Pinch::hit());return 0;
         case MSG_PICK:case MSG_JOIN:{
             POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
             a->choose((HWND)wp,msg==MSG_JOIN,lp?&p:nullptr);
@@ -557,7 +709,7 @@ int WINAPI wWinMain(HINSTANCE handle,HINSTANCE,PWSTR args,int){
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     gp::GdiplusStartupInput input;ULONG_PTR token=0;gp::GdiplusStartup(&token,&input,nullptr);
     INITCOMMONCONTROLSEX controls{sizeof controls,ICC_WIN95_CLASSES};InitCommonControlsEx(&controls);
-    Manager app;app.start();
+    Manager app;app.start(args&&!wcscmp(args,Startup::args));
     MSG msg{};
     while(GetMessage(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessage(&msg);}
     app.stop();gp::GdiplusShutdown(token);CoUninitialize();

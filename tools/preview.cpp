@@ -160,7 +160,7 @@ int render(){
             PageShape front;
             for(int j=n-1;j>=0;j--){
                 front=pageShape(cw,ch,avail,120,n,j,1.60,side,2,0);
-                thumbnail(g,front,j?6+sideIndex(side):k);Card::decorate(glass,front,j,side,120,0);
+                thumbnail(g,front,j?6+sideIndex(side):k);Card::decorate(glass,front,j,side,120,0,true);
             }
             glass.Flush();g.DrawImage(&overlay,0,0,cw,ch);
             int y=front.box.top+int(front.project.at(side==Left?.20f:.80f,1).Y)-20;
@@ -168,7 +168,8 @@ int render(){
             icon(p,x,y,k);if(n==2)icon(p,x+(side==Left?35:-35),y,6+sideIndex(side));
             g.Restore(state);
         }
-        Options settings;Panel panel;panel.dpi=120;panel.opt=&settings;panel.windows=9;panel.sets=7;
+        Options settings;settings.glass=true;
+        Panel panel;panel.dpi=120;panel.opt=&settings;panel.windows=9;panel.sets=7;
         int pw=scaled(Panel::W,120),ph=scaled(Panel::H,120),x=(W-pw)/2,y=(H-ph)/2;
         Surface content(pw,ph);panel.draw(content.dc,rect(0,0,pw,ph));GdiFlush();
         gp::Bitmap image(pw,ph,pw*4,PixelFormat32bppRGB,(BYTE*)content.pixels);

@@ -1,3 +1,388 @@
+StageLite 2.3.0 · Windows 11 x64
+187 项逻辑和隔离窗口检查通过。玻璃模式开启时验证了 8 张侧栏预览，并记录了空闲占用。
+测试程序还加载了 Windows 快捷方式组件。内存数字包含测试开销，不包含其他应用、系统合成器或 GPU。
+在测试目录创建、更新和移除登录快捷方式，未更改用户的登录设置。没有为测试重启 Windows。
+触控板验证覆盖系统接口注册、模拟双指数据和缩放消息，尚未使用实体触控板捏合。
+单独验证了 GitHub 最新正式版查询，本地 2.3.0，高于当时的公开版 2.1.0。
+普通权限的窗口检查识别了本机 Clash Plus 1.5.0 的管理员主窗口，DWM 预览注册成功。
+未提权测试自动管理。未在 Windows 10、Marvis 上实测。
+
+PASS  two-finger inward pinch fires once past threshold
+PASS  two-finger pan does not dismiss
+PASS  spread and release are ignored
+PASS  a third contact or lifting a finger resets the gesture
+PASS  canceled touchpad contacts cannot dismiss
+PASS  legacy zoom requires an inward movement
+PASS  zoom-wheel accumulation rejects positive and stale deltas
+PASS  native zoom is not counted a second time as a wheel message
+PASS  continuous pinch cannot dismiss a second card sliding under the pointer
+PASS  a mixed stack retains every other app and all window records
+PASS  restoring a removed app brings back its grouped windows
+PASS  release, app and instance version 2.3
+PASS  public latest release link identifies only this repository's tag
+PASS  external, wrong-owner, or non-version redirects are not trusted
+PASS  release comparison uses numeric version components
+PASS  only a top-level release tag is considered
+PASS  malformed or pre-release responses are rejected
+PASS  offline, rate limit, older release and upgrade notices are distinct
+PASS  wxWidgets maximized frame from Code::Blocks 25.03
+PASS  Clash Plus 1.5.0 observed flags and integrity levels require consented parity
+PASS  Clash Plus can have a same-user preview without controlling elevated windows
+PASS  system, topmost and fullscreen windows cannot enter limited preview mode
+PASS  wxWidgets startup splash excluded
+PASS  hidden owner accepted only in same process
+PASS  plain popup requires active foreground or consent
+PASS  transparent overlay never auto-enrolled
+PASS  ordinary dialog still excluded
+PASS  Win10 shell and search stay out of the inventory
+PASS  privilege and unknown-token safeguards
+PASS  manual enrollment cannot bypass protected, modal, or fullscreen exclusions
+PASS  glass opt-in, pinch enabled, settings tabs reachable
+PASS  all five settings have independent hit targets
+PASS  busy and already-elevated buttons do not submit twice
+PASS  new defaults use both edges at 40 degrees
+PASS  panel segments and footer hit targets
+PASS  outer edge is larger by default and both directions are selectable
+PASS  31 speed settings round-trip through slider pixels and duration calculation
+PASS  rate slider and reset target both active
+PASS  slider disabled with animation off
+PASS  keyboard changes side selection
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  all three angles and both mirrored stacks stay in bounds across sizes and DPI
+PASS  side, depth, direction and speed persist with existing settings
+PASS  glass and gesture choices persist independently
+PASS  existing 2.1/2.2 profiles keep prior preferences during upgrade
+PASS  2.0 migration reverses perspective without resetting speed or side
+PASS  missing or invalid settings migrate safely
+PASS  automatic by-application groups
+PASS  manual group survives policy changes
+PASS  detach promotes another member
+PASS  other desktops are excluded
+PASS  balanced initial sides
+PASS  switch reuses vacated side without moving the other column
+PASS  pinned group survives rebalancing
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  fixture has minimized and maximized windows
+PASS  tool windows excluded from inventory
+PASS  WinEvent subscriptions established
+PASS  select one while parking background windows
+PASS  main window leaves room for thumbnails
+PASS  visible thumbnail count is capped by screen size
+DWM composition=1 thumbnails=6/6, screen=2560 x 1440 DPI=120
+PASS  DWM registration for minimized sources
+3D pages=6/6
+PASS  perspective visuals enabled on compatible systems
+PASS  hover title and composited icon overlay
+PASS  wheel reveals overflow
+PASS  right-only anchors all native preview windows
+PASS  right-only shifts foreground centre to the left
+PASS  right-only hidden sensor uses right border
+PASS  disabled edge cannot reveal cards
+PASS  right edge reveals previews
+PASS  dual rails use independent physical edges
+PASS  both sides recenter foreground window on the monitor
+PASS  left edge tallest on the left and right edge tallest on the right
+PASS  invert direction without moving to a different edge
+PASS  restore outer-near direction
+PASS  drag gesture distinguishes centre, opposite edge, origin and outside
+PASS  transfer pins to opposite side without changing stage
+PASS  return transferred group to automatic layout
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  hover rotates selected thumbnail to front
+PASS  leave returns thumbnail to 3D
+PASS  dual auto-hide leaves both edge targets and no active thumbnails
+PASS  right reveal leaves left side hidden
+PASS  left reveal leaves right side hidden
+PASS  overlap on the left does not hide right previews
+PASS  overlap on the right does not hide left previews
+PASS  both rails return when unobscured
+PASS  maximized app fits between both sides
+PASS  auto-fit expands again after switching from two sides to one
+PASS  stable dual layout after repeated settings changes
+PASS  slider previews on drag without writing a preference per frame
+PASS  release commits a fractional speed
+PASS  keyboard changes speed in 0.05x increments
+PASS  clicking speed label resets to 1x
+SPEED 50% hover=375 ms switch=359 ms expected=350/352 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 200% hover=94 ms switch=109 ms expected=88/88 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 100% hover=203 ms switch=187 ms expected=175/176 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+PASS  running version reports active layout and speed
+PASS  QA never points to the real Windows Startup folder
+PASS  general tab opens with no startup shortcut
+PASS  login switch creates an ordinary test shortcut
+PASS  relocated executable updates the old shortcut only on request
+PASS  turning off login launch removes only our shortcut
+PASS  foreign shortcut is never overwritten or deleted
+PASS  liquid glass enabled from panel, all card thumbnails remain registered
+MATERIAL acrylic=1 touchpad_register=1 touchpad_frame=1
+PASS  pinch setting can be disabled without changing glass
+PASS  returning to window settings restores gesture and speed controls
+PASS  touchpad-capable registration succeeds when native API is present
+PASS  preview-only windows are never parked or repositioned automatically
+PASS  preview-only windows stay untouched by layout and release
+PASS  wrong hit, stale lead, and foreground window are ignored
+PASS  disabled gesture cannot change the shelf
+PASS  zoom-outward message cannot remove a card
+PASS  dismiss keeps app alive, minimized, and absent after rescan
+PASS  queued continuation cannot clear the next card
+PASS  tray restore opens the removed app and makes it manageable again
+PASS  context-menu removal uses the same reversible operation
+PASS  external taskbar restore returns app to normal scheduling
+PASS  restored app gets a thumbnail again on next switch
+PASS  DWM transition starts for a visible source
+PASS  outgoing window rotates in 3D during transition
+PASS  transition resources released on completion
+PASS  switch using a rail command
+PASS  drop into current stage
+PASS  tile two windows
+PASS  group layout survives round trip
+PASS  remove a window from a stage
+PASS  show desktop leaves recent groups visible
+PASS  return from desktop
+PASS  auto-hide frees both columns of previews
+PASS  edge reveal
+PASS  manual groups take priority over app grouping
+PASS  fullscreen fixture created in test controller
+PASS  fullscreen releases previews and both edge sensors
+PASS  rail returns after leaving fullscreen
+PASS  focus change from outside the rail selects the new group
+PASS  motion off opens immediately
+SWITCH x24 GDI 56->56 USER 50->50
+PASS  no accumulating UI handles after rapid switching
+IDLE windows=9 cards=8 elapsed=6516 ms cpu=0.0000 ms per_core=0.00000% working_set=24.26 MiB private=3.21 MiB GDI=56 USER=50
+PASS  idle CPU below 1% of one core
+PASS  both auto-minimized and previously minimized windows can be removed
+PASS  restore original positions and dimensions
+PASS  restore maximized state
+PASS  do not restore windows minimized before launch
+PASS  tool window remains untouched
+PASS  pause releases event hooks and thumbnail windows
+PASS  pause during an asynchronous switch restores visible windows
+PASS  same executable grouped automatically
+PASS  manual minimization stays distinct
+PASS  destroyed windows removed by event notification
+PASS  untitled main window has a nonempty app fallback label
+PASS  frameless task window enters through show notification without minimize style
+PASS  resizable custom frame enters without standard caption
+PASS  topmost and nonactivating helpers stay untouched
+PASS  ambiguous layered popup is left alone
+PASS  tiny startup frame not mistaken for a main window
+PASS  one deferred scan picks up expanded window after initialization
+PASS  show event discovers main frame with hidden same-process owner
+PASS  on-demand inspector shows custom and topmost windows, skips inactive helpers
+PASS  report describes class and style without caption or executable path
+PASS  revalidates target identity and restrictions before adding
+PASS  explicitly enroll a nonstandard application window
+PASS  manual selection survives rescans and parks with the group
+PASS  frameless window returns to foreground
+PASS  nonstandard frames minimize on switch
+PASS  manual and frameless windows restored on pause
+PASS  closing a manually added window invalidates its inspector entry
+PASS  enable rechecks a window already initializing before hooks were installed
+PASS  exit keeps user-minimized windows minimized
+RESULT failures=0
+
+轻台图形验证 · 四组缩略图颜色与轮廓检查
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=0 (180x166) samples=fffccb88 ffccc4ab ff90bdd8
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=1 (180x166) samples=ffe1bd83 ffb5c4c4 ff93cbf7
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=1 status=00000000 texture=398x266 source=600x400 bands=0
+CaptureItem 180x166
+frame=2 (180x166) samples=fffccd8d ffd1dada ff98cdf7
+PASS: 24/24 projected cell colors
+PASS: perspective edge orientation
+direct=0 status=00000000 texture=398x266 source=600x400 bands=18
+CaptureItem 180x166
+frame=3 (180x166) samples=fffcc67d ffcbc3a9 ff96c0da
+PASS: 24/24 projected cell colors
+
+下方为 2.2 及更早版本的历史结果。
+
+StageLite 2.2.0 · Windows 11 x64 · 兼容性验证
+独立桌面、隔离的测试进程。139 项通过。未在 Windows 10 实机和 Marvis 上验证。
+采样仅包含测试进程，不含系统合成器、GPU 或其他应用。
+另测 Code::Blocks 25.03 免安装版，在隔离桌面以安全模式启动，未打开项目。
+主窗口由轻台自动识别。测试程序向轻台传入前台切换事件，验证了最小化、注册侧栏缩略图和还原窗口。
+
+PASS  wxWidgets maximized frame from Code::Blocks 25.03
+PASS  wxWidgets startup splash excluded
+PASS  hidden owner accepted only in same process
+PASS  plain popup requires active foreground or consent
+PASS  transparent overlay never auto-enrolled
+PASS  ordinary dialog still excluded
+PASS  Win10 shell and search stay out of the inventory
+PASS  privilege and unknown-token safeguards
+PASS  manual enrollment cannot bypass protected, modal, or fullscreen exclusions
+PASS  new defaults use both edges at 40 degrees
+PASS  panel segments and footer hit targets
+PASS  outer edge is larger by default and both directions are selectable
+PASS  31 speed settings round-trip through slider pixels and duration calculation
+PASS  rate slider and reset target both active
+PASS  slider disabled with animation off
+PASS  keyboard changes side selection
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  3D projection, upright content and inverse match
+PASS  all three angles and both mirrored stacks stay in bounds across sizes and DPI
+PASS  side, depth, direction and speed persist with existing settings
+PASS  2.0 migration reverses perspective without resetting speed or side
+PASS  missing or invalid settings migrate safely
+PASS  automatic by-application groups
+PASS  manual group survives policy changes
+PASS  detach promotes another member
+PASS  other desktops are excluded
+PASS  balanced initial sides
+PASS  switch reuses vacated side without moving the other column
+PASS  pinned group survives rebalancing
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  scaled layout and work-area coordinate round trip
+PASS  work-area margins follow the selected sides
+PASS  fixture has minimized and maximized windows
+PASS  tool windows excluded from inventory
+PASS  WinEvent subscriptions established
+PASS  select one while parking background windows
+PASS  main window leaves room for thumbnails
+PASS  visible thumbnail count is capped by screen size
+DWM composition=1 thumbnails=6/6, screen=2560 x 1440 DPI=120
+PASS  DWM registration for minimized sources
+3D pages=6/6
+PASS  perspective visuals enabled on compatible systems
+PASS  hover title and composited icon overlay
+PASS  wheel reveals overflow
+PASS  right-only anchors all native preview windows
+PASS  right-only shifts foreground centre to the left
+PASS  right-only hidden sensor uses right border
+PASS  disabled edge cannot reveal cards
+PASS  right edge reveals previews
+PASS  dual rails use independent physical edges
+PASS  both sides recenter foreground window on the monitor
+PASS  left edge tallest on the left and right edge tallest on the right
+PASS  invert direction without moving to a different edge
+PASS  restore outer-near direction
+PASS  drag gesture distinguishes centre, opposite edge, origin and outside
+PASS  transfer pins to opposite side without changing stage
+PASS  return transferred group to automatic layout
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  angle control updates perspective without changing edge
+PASS  hover rotates selected thumbnail to front
+PASS  leave returns thumbnail to 3D
+PASS  dual auto-hide leaves both edge targets and no active thumbnails
+PASS  right reveal leaves left side hidden
+PASS  left reveal leaves right side hidden
+PASS  overlap on the left does not hide right previews
+PASS  overlap on the right does not hide left previews
+PASS  both rails return when unobscured
+PASS  maximized app fits between both sides
+PASS  auto-fit expands again after switching from two sides to one
+PASS  stable dual layout after repeated settings changes
+PASS  slider previews on drag without writing a preference per frame
+PASS  release commits a fractional speed
+PASS  keyboard changes speed in 0.05x increments
+PASS  clicking speed label resets to 1x
+SPEED 50% hover=360 ms switch=359 ms expected=350/352 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 200% hover=94 ms switch=109 ms expected=88/88 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+SPEED 100% hover=187 ms switch=187 ms expected=175/176 ms
+PASS  measured hover time follows selected rate
+PASS  measured switch time follows selected rate
+PASS  running version reports active layout and speed
+PASS  DWM transition starts for a visible source
+PASS  outgoing window rotates in 3D during transition
+PASS  transition resources released on completion
+PASS  switch using a rail command
+PASS  drop into current stage
+PASS  tile two windows
+PASS  group layout survives round trip
+PASS  remove a window from a stage
+PASS  show desktop leaves recent groups visible
+PASS  return from desktop
+PASS  auto-hide frees both columns of previews
+PASS  edge reveal
+PASS  manual groups take priority over app grouping
+PASS  fullscreen fixture created in test controller
+PASS  fullscreen releases previews and both edge sensors
+PASS  rail returns after leaving fullscreen
+PASS  focus change from outside the rail selects the new group
+PASS  motion off opens immediately
+SWITCH x24 GDI 56->56 USER 50->50
+PASS  no accumulating UI handles after rapid switching
+IDLE windows=9 cards=8 elapsed=6516 ms cpu=0.0000 ms per_core=0.00000% working_set=14.61 MiB private=2.25 MiB GDI=56 USER=50
+PASS  idle CPU below 1% of one core
+PASS  restore original positions and dimensions
+PASS  restore maximized state
+PASS  do not restore windows minimized before launch
+PASS  tool window remains untouched
+PASS  pause releases event hooks and thumbnail windows
+PASS  pause during an asynchronous switch restores visible windows
+PASS  same executable grouped automatically
+PASS  manual minimization stays distinct
+PASS  destroyed windows removed by event notification
+PASS  untitled main window has a nonempty app fallback label
+PASS  frameless task window enters through show notification without minimize style
+PASS  resizable custom frame enters without standard caption
+PASS  topmost and nonactivating helpers stay untouched
+PASS  ambiguous layered popup is left alone
+PASS  tiny startup frame not mistaken for a main window
+PASS  one deferred scan picks up expanded window after initialization
+PASS  show event discovers main frame with hidden same-process owner
+PASS  on-demand inspector shows custom and topmost windows, skips inactive helpers
+PASS  report describes class and style without caption or executable path
+PASS  revalidates target identity and restrictions before adding
+PASS  explicitly enroll a nonstandard application window
+PASS  manual selection survives rescans and parks with the group
+PASS  frameless window returns to foreground
+PASS  nonstandard frames minimize on switch
+PASS  manual and frameless windows restored on pause
+PASS  closing a manually added window invalidates its inspector entry
+PASS  enable rechecks a window already initializing before hooks were installed
+PASS  exit keeps user-minimized windows minimized
+RESULT failures=0
+
+以下为 2.1 历史记录，其中的图形读回和升级后采样仅适用于该版本。
+
 StageLite 2.1 · Windows 11 x64
 Window tests on an isolated desktop. The fixture runs in a separate process.
 PASS  new defaults use both edges at 40 degrees

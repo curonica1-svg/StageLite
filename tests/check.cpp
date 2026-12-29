@@ -13,12 +13,14 @@ int renderPanel(){
     panel.opt=&prefs;panel.windows=9;panel.sets=7;
     const CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     int rc=0;
-    for(int n=0;n<4;n++){
+    for(int n=0;n<8;n++){
         panel.dark=n%2==1;panel.enabled=n!=3;
+        panel.general=n>=4;
+        prefs.glass=n==2||n==3||n==4||n==5;
         prefs.recent=true;prefs.together=n!=1;
         prefs.sides=n==1?Right:n==2?Left:Both;prefs.depth=n==1?3:n==2?1:2;
         prefs.speed=n==1?125:n==2?55:100;
-        panel.dpi=(std::array<int,4>{120,120,192,96})[n];
+        panel.dpi=(std::array<int,8>{120,120,192,96,144,120,120,144})[n];
         Surface s(scaled(Panel::W,panel.dpi),scaled(Panel::H,panel.dpi));
         panel.draw(s.dc,rect(0,0,s.w,s.h));GdiFlush();
         gp::Bitmap copy(s.w,s.h,s.w*4,PixelFormat32bppRGB,(BYTE*)s.pixels);
@@ -31,6 +33,12 @@ int renderPanel(){
 void check(bool test,const char* label){
     printf("%s  %s\n",test?"PASS":"FAIL",label);fflush(stdout);
     if(!test)failures++;
+}
+// Dispatching messages can rebuild the vector, including on a late startup
+// scan. Resolve by group again instead of holding a reference to a moved slot.
+Card* cardFor(Rail& rail,Group key){
+    for(auto& c:rail.cards)if(c->key==key)return c.get();
+    return nullptr;
 }
 void pump(int ms){
     auto end=GetTickCount64()+ms;
@@ -45,7 +53,40 @@ void pump(int ms){
     }
 }
 constexpr wchar_t testClass[]=L"StageLite.Fixture";
+constexpr UINT spawnCase=WM_APP+61;
 LRESULT CALLBACK fixtureProc(HWND w,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==spawnCase){
+        DWORD ex=0,style=WS_POPUP;
+        const wchar_t* title=L"Example custom window";
+        if(wp==0){style=WS_OVERLAPPEDWINDOW;title=L"";}
+        if(wp==1)ex=WS_EX_APPWINDOW;
+        if(wp==2)style|=WS_THICKFRAME;
+        if(wp==3)ex=WS_EX_LAYERED;
+        if(wp==4)ex=WS_EX_TOPMOST;
+        if(wp==5){ex=WS_EX_APPWINDOW;title=L"";}
+        if(wp==6)ex=WS_EX_NOACTIVATE;
+        HWND owner=nullptr;
+        if(wp==7){
+            style=WS_OVERLAPPEDWINDOW;
+            owner=CreateWindowEx(WS_EX_TOOLWINDOW,testClass,L"",WS_POPUP,0,0,1,1,
+                                 nullptr,nullptr,module,nullptr);
+            if(!owner)return 0;
+        }
+        HWND fresh=CreateWindowEx(ex,testClass,title,style,130,170,wp==5?60:485,wp==5?40:308,
+                                  owner,nullptr,module,nullptr);
+        if(!fresh)return 0;
+        SetProp(fresh,L"FixtureApp",(HANDLE)(wp+40));
+        if(ex&WS_EX_LAYERED)SetLayeredWindowAttributes(fresh,0,255,LWA_ALPHA);
+        ShowWindow(fresh,SW_SHOWNOACTIVATE);
+        if(wp==5)SetTimer(fresh,99,330,nullptr);
+        return (LRESULT)fresh;
+    }
+    if(msg==WM_TIMER&&wp==99){
+        KillTimer(w,99);
+        SetWindowPos(w,nullptr,0,0,516,334,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowText(w,L"Ready after initial show");
+        return 0;
+    }
     if(msg==WM_PAINT){
         PAINTSTRUCT ps{};HDC dc=BeginPaint(w,&ps);
         RECT b{};GetClientRect(w,&b);
@@ -109,8 +150,133 @@ void profile(Manager& app){
         GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS),GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS));
     check(ticks/(100.*wall)<1.0,"idle CPU below 1% of one core");
 }
+void gesturePolicy(){
+    Pinch gesture;
+    POINTER_TOUCH_INFO fingers[3]{};
+    for(UINT32 n=0;n<3;n++){
+        auto& f=fingers[n].pointerInfo;f.pointerType=PT_TOUCHPAD;
+        f.pointerId=n+1;f.pointerFlags=POINTER_FLAG_INCONTACT;
+    }
+    auto frame=[&](LONG x,LONG y,LONG distance){
+        fingers[0].pointerInfo.ptHimetricLocation={x-distance/2,y};
+        fingers[1].pointerInfo.ptHimetricLocation={x+distance/2,y};
+        return gesture.contacts(fingers,2);
+    };
+    check(!frame(4000,1200,2400)&&!frame(4000,1200,2020)&&frame(4000,1200,1780)&&
+          !frame(4000,1200,1100),"two-finger inward pinch fires once past threshold");
+    gesture.reset();
+    check(!frame(4000,1200,2400)&&!frame(4000,2300,2350)&&!frame(4000,3200,1700),
+          "two-finger pan does not dismiss");
+    gesture.reset();
+    check(!frame(2500,2600,1600)&&!frame(2500,2600,2430)&&!frame(2500,2600,1030),
+          "spread and release are ignored");
+    gesture.reset();frame(3000,1800,2200);
+    check(!gesture.contacts(fingers,3)&&!frame(3000,1800,1200)&&!gesture.contacts(fingers,1),
+          "a third contact or lifting a finger resets the gesture");
+    frame(3000,1800,3200);fingers[1].pointerInfo.pointerFlags|=POINTER_FLAG_CANCELED;
+    check(!frame(3000,1800,1200)&&!gesture.initial,"canceled touchpad contacts cannot dismiss");
+    check(!gesture.scale(380,true)&&!gesture.scale(360,false)&&gesture.scale(270,false)&&
+          !gesture.scale(240,false),"legacy zoom requires an inward movement");
+    check(!gesture.wheel(-40,500)&&!gesture.wheel(-40,520)&&gesture.wheel(-40,540)&&
+          !gesture.wheel(120,570)&&!gesture.wheel(-30,580)&&!gesture.wheel(-90,1000),
+          "zoom-wheel accumulation rejects positive and stale deltas");
+    gesture.frameAt=1000;
+    check(!gesture.wheel(-120,1001),"native zoom is not counted a second time as a wheel message");
+    PinchGuard guard;
+    check(guard.accept(1000)&&!guard.accept(1040)&&!guard.accept(1750)&&guard.accept(2600),
+          "continuous pinch cannot dismiss a second card sliding under the pointer");
+    Model m;
+    for(int k=1;k<=4;k++){
+        Item i;i.hwnd=(HWND)intptr_t(k);i.app=k==1?L"active":k==2?L"other":L"chosen";
+        m.add(i,true);
+    }
+    m.select(&m.items[0]);m.merge(m.items[2].group,m.items[1].group);
+    auto key=m.items[1].group;
+    check(!m.dismiss(m.focus)&&!m.dismiss(m.items[1].hwnd)&&m.dismiss(m.items[3].hwnd)&&
+          m.group(key).size()==1&&m.group(key).front()->app==L"other"&&m.items[2].dismissed&&
+          m.items[3].dismissed&&m.items.size()==4,"a mixed stack retains every other app and all window records");
+    m.returnApp(m.items[3]);
+    check(m.group(key).size()==3,"restoring a removed app brings back its grouped windows");
+}
+void updatePolicy(){
+    using namespace updates;
+    check(current()==2003000&&format(current())==versionText&&instance::revision==3,"release, app and instance version 2.3");
+    check(releaseLocation(L"https://github.com/wangyk12345/StageLite/releases/tag/v2.1.0")==2001000&&
+          releaseLocation(L"/wangyk12345/StageLite/releases/tag/v2.4.7")==2004007,
+          "public latest release link identifies only this repository's tag");
+    check(releaseLocation(L"https://example.org/wangyk12345/StageLite/releases/tag/v3.1.0")==unknown&&
+          releaseLocation(L"/somebody/StageLite/releases/tag/v3.1.0")==unknown&&
+          releaseLocation(L"/wangyk12345/StageLite/releases/tag/v3.1.0.exe")==unknown,
+          "external, wrong-owner, or non-version redirects are not trusted");
+    check(readTag(R"({"tag_name":"v2.10.0","body":"details"})")>current()&&
+          readTag(R"({"tag_name":"2.3.0"})")==current()&&
+          readTag(R"({"tag_name":"v2.1.0"})")<current(),"release comparison uses numeric version components");
+    check(readTag(R"({"asset":{"tag_name":"v8.0.0"},"body":"\"tag_name\":\"9.0.0\"","tag_name" : "v2.3.1"})")==2003001,
+          "only a top-level release tag is considered");
+    check(readTag(R"({"tag_name":null})")==unknown&&readTag(R"({"tag_name":"v2.3.1"}junk)")==unknown&&
+          readTag(R"({"tag_name":"v3.0.0-rc1"})")==unknown&&parseVersion("4.01.0")==unknown&&
+          parseVersion("2.3.4.exe")==unknown&&parseVersion("2000.0.0")==unknown&&parseVersion("v2.0")==unknown,
+          "malformed or pre-release responses are rejected");
+    check(result(offline)!=result(current())&&result(busy)!=result(offline)&&result(2001000)!=result(3000000),
+          "offline, rate limit, older release and upgrade notices are distinct");
+}
 void policy(){
+    gesturePolicy();updatePolicy();
+    {
+        WindowCheck c;c.kind=L"wxWindowNR";c.style=0x17cf0000;c.ex=0x100;
+        auto match=[&](bool visibleOwner=false,bool same=true,bool title=true,bool front=false){
+            return classify(c,visibleOwner,same,title,front,true);
+        };
+        check(match()==WindowStatus::Ready,"wxWidgets maximized frame from Code::Blocks 25.03");
+        c.kind=L"FLUTTER_RUNNER_WIN32_WINDOW";c.style=0x34cf0000;
+        check(match()==WindowStatus::Ready&&permission(8192,12288)==WindowStatus::Elevated&&
+              permission(12288,12288)==WindowStatus::Ready&&permission(12288,16384)==WindowStatus::Elevated,
+              "Clash Plus 1.5.0 observed flags and integrity levels require consented parity");
+        c.status=match();c.name=L"myclash.exe";
+        check(canPreviewElevated(c,8192,12288,true)&&!canPreviewElevated(c,8192,12288,false)&&
+              !canPreviewElevated(c,8192,16384,true)&&!canPreviewElevated(c,0,12288,true),
+              "Clash Plus can have a same-user preview without controlling elevated windows");
+        c.name=L"searchhost.exe";
+        bool safe=!canPreviewElevated(c,8192,12288,true);
+        c.name=L"testapp.exe";c.ex|=WS_EX_TOPMOST;
+        safe&=!canPreviewElevated(c,8192,12288,true);
+        c.ex=0;c.status=WindowStatus::Fullscreen;
+        check(safe&&!canPreviewElevated(c,8192,12288,true),"system, topmost and fullscreen windows cannot enter limited preview mode");
+        c.kind=L"wxWindowNR";
+        c.style=0x96000000;c.ex=WS_EX_TOOLWINDOW;c.owner=(HWND)1;
+        check(match(false,true,false)!=WindowStatus::Ready,"wxWidgets startup splash excluded");
+        c.kind=L"CustomFrame";c.style=WS_POPUP|WS_MINIMIZEBOX;c.ex=0;
+        check(match()==WindowStatus::Ready&&match(true)==WindowStatus::Owned&&
+              match(false,false)==WindowStatus::Owned,"hidden owner accepted only in same process");
+        c.owner=nullptr;c.style=WS_POPUP;
+        check(match()==WindowStatus::Custom&&match(false,true,true,true)==WindowStatus::Ready,
+              "plain popup requires active foreground or consent");
+        c.ex=WS_EX_TRANSPARENT;
+        check(match(false,true,true,true)!=WindowStatus::Ready,"transparent overlay never auto-enrolled");
+        c.ex=0;c.kind=L"#32770";c.style=WS_CAPTION|WS_SYSMENU;
+        check(match()==WindowStatus::Dialog,"ordinary dialog still excluded");
+        c.kind=L"Shell_TrayWnd";c.ex=WS_EX_APPWINDOW;
+        check(match()==WindowStatus::System&&isShellProcess(L"searchui.exe"),"Win10 shell and search stay out of the inventory");
+        check(permission(0x2000,0x3000)==WindowStatus::Elevated&&
+              permission(0,0x2000)==WindowStatus::Protected&&permission(0x2000,0)==WindowStatus::Protected&&
+              permission(0x2000,0x2000)==WindowStatus::Ready,"privilege and unknown-token safeguards");
+        bool deny=true;
+        for(auto status:{WindowStatus::Topmost,WindowStatus::Elevated,WindowStatus::Protected,
+                  WindowStatus::System,WindowStatus::Access,WindowStatus::Fullscreen,WindowStatus::Busy,
+                  WindowStatus::Dialog,WindowStatus::Hidden,WindowStatus::Inactive,WindowStatus::Secondary}){
+            c.status=status;deny&=!c.allowed(true);
+        }
+        check(deny,"manual enrollment cannot bypass protected, modal, or fullscreen exclusions");
+    }
     Options opts;Panel panel;panel.opt=&opts;
+    check(!opts.glass&&opts.pinch&&panel.hit(249,86)==TAB_ROW,"glass opt-in, pinch enabled, settings tabs reachable");
+    panel.general=true;
+    bool rows=true;
+    for(int id=OPT_GLASS;id<=OPT_UPDATE;id++)rows&=panel.hit(300,Panel::rowY(id)+32)==id;
+    check(rows&&panel.hit(200,604)==-1&&panel.hit(301,661)==7,"all five settings have independent hit targets");
+    panel.checking=panel.admin=true;
+    check(panel.hit(303,480)<0&&panel.hit(304,550)<0,"busy and already-elevated buttons do not submit twice");
+    panel.general=false;panel.checking=panel.admin=false;
     check(opts.sides==Both&&tiltAngle(opts.depth)==40,"new defaults use both edges at 40 degrees");
     bool hit=true;
     for(int i=0;i<3;i++){
@@ -161,10 +327,16 @@ void policy(){
     check(validShapes,"all three angles and both mirrored stacks stay in bounds across sizes and DPI");
     Options persisted;wchar_t dir[MAX_PATH]{};GetCurrentDirectory(MAX_PATH,dir);
     persisted.path=wstring(dir)+L"\\build\\test-preferences.ini";
+    persisted.glass=true;persisted.pinch=false;
     persisted.sides=Right;persisted.depth=3;persisted.motion=false;persisted.speed=135;persisted.outerNear=false;persisted.save();
     Options loaded;loaded.path=persisted.path;loaded.readFile();
     check(loaded.sides==Right&&loaded.depth==3&&loaded.speed==135&&!loaded.motion&&!loaded.first&&!loaded.outerNear,
           "side, depth, direction and speed persist with existing settings");
+    check(loaded.glass&&!loaded.pinch,"glass and gesture choices persist independently");
+    WritePrivateProfileString(L"Stage",L"Glass",nullptr,loaded.path.c_str());
+    WritePrivateProfileString(L"Stage",L"Pinch",nullptr,loaded.path.c_str());loaded.readFile();
+    check(!loaded.glass&&loaded.pinch&&loaded.sides==Right&&loaded.speed==135&&!loaded.first,
+          "existing 2.1/2.2 profiles keep prior preferences during upgrade");
     WritePrivateProfileString(L"Stage",L"OuterNear",nullptr,loaded.path.c_str());loaded.readFile();
     check(loaded.outerNear&&loaded.sides==Right&&loaded.speed==135&&!loaded.first,"2.0 migration reverses perspective without resetting speed or side");
     WritePrivateProfileString(L"Stage",L"Sides",L"9",loaded.path.c_str());
@@ -283,12 +455,14 @@ void testRails(Manager& app,HWND* f){
         check(rotated&&anchored(),"angle control updates perspective without changing edge");
     }
     if(!rail.cards.empty()){
-        auto& c=rail.cards.back();
-        c->enter();pump(230);
-        check(c->open==1.f&&c->pages[0].shape.project.d0==1&&c->pages[0].shape.project.d1==1,
+        auto key=rail.cards.back()->key;
+        rail.cards.back()->enter();pump(230);
+        auto c=cardFor(rail,key);
+        check(c&&c->open==1.f&&c->pages[0].shape.project.d0==1&&c->pages[0].shape.project.d1==1,
               "hover rotates selected thumbnail to front");
-        c->leave();pump(250);
-        check(c->open==0.f&&anchored(),"leave returns thumbnail to 3D");
+        if(c)c->leave();
+        pump(250);c=cardFor(rail,key);
+        check(c&&c->open==0.f&&anchored(),"leave returns thumbnail to 3D");
     }
     toggle(1);
     check(IsWindowVisible(rail.edge[0])&&IsWindowVisible(rail.edge[1])&&rail.cards.empty(),
@@ -332,9 +506,10 @@ void speedTests(Manager& app,HWND* f){
     for(int rate:{50,200,100}){
         SendMessage(app.host,MSG_PANEL,SPEED_BASE+rate,0);
         if(rail.cards.empty()){check(false,"missing cards during timing test");break;}
-        auto& c=rail.cards.front();
+        auto c=rail.cards.front().get();auto key=c->key;
         auto start=GetTickCount64();c->enter();
-        while(GetTickCount64()-start<700&&c->open<1.f)pump(3);
+        while(GetTickCount64()-start<700&&c&&c->open<1.f){pump(3);c=cardFor(rail,key);}
+        if(!c){check(false,"card removed during hover");break;}
         int hover=int(GetTickCount64()-start);
         c->leave();pump(450);
         app.choose(app.model.focus==f[0]?f[1]:f[0],false);
@@ -352,6 +527,159 @@ void speedTests(Manager& app,HWND* f){
     if(app.model.focus!=f[0]){app.choose(f[0],false);pump(410);}
     check(instance::ask(app.host,instance::Version)==2&&instance::ask(app.host,instance::Rate)==100&&
           instance::ask(app.host,instance::ShelfMode)==Both,"running version reports active layout and speed");
+}
+void generalTests(Manager& app,HWND* f){
+    auto& panel=app.panel;auto& rail=app.rail;
+    wchar_t dir[MAX_PATH]{};GetCurrentDirectory(MAX_PATH,dir);
+    auto& link=panel.startup;
+    check(link.file.empty(),"QA never points to the real Windows Startup folder");
+    link.file=wstring(dir)+L"\\build\\StageLite-login-"+std::to_wstring(GetCurrentProcessId())+L".lnk";
+    auto click=[&](int x,int y){
+        auto pos=MAKELPARAM(scaled(x,panel.dpi),scaled(y,panel.dpi));
+        SendMessage(panel.window,WM_LBUTTONDOWN,MK_LBUTTON,pos);
+        SendMessage(panel.window,WM_LBUTTONUP,0,pos);pump(60);
+    };
+    click(251,87);
+    check(panel.general&&panel.login==Startup::State::Off,"general tab opens with no startup shortcut");
+    click(302,382);
+    check(link.state()==Startup::State::On&&panel.login==Startup::State::On,"login switch creates an ordinary test shortcut");
+    auto exe=link.exe;link.exe=wstring(dir)+L"\\build\\StageLite.exe";
+    check(link.state()==Startup::State::Moved&&link.set(true)&&link.state()==Startup::State::On,
+          "relocated executable updates the old shortcut only on request");
+    click(302,382);
+    check(link.state()==Startup::State::Off&&GetFileAttributes(link.file.c_str())==INVALID_FILE_ATTRIBUTES,
+          "turning off login launch removes only our shortcut");
+    HANDLE file=CreateFile(link.file.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(file!=INVALID_HANDLE_VALUE){
+        CloseHandle(file);
+        check(link.state()==Startup::State::Unavailable&&!link.set(true)&&!link.set(false)&&
+              GetFileAttributes(link.file.c_str())!=INVALID_FILE_ATTRIBUTES,"foreign shortcut is never overwritten or deleted");
+        DeleteFile(link.file.c_str());
+    }else check(false,"could not create unrelated test file");
+    link.file.clear();link.exe=exe;
+    click(309,247);pump(230);
+    bool effect=app.options.glass&&!rail.cards.empty();
+    for(auto& card:rail.cards)effect&=card->glass&&card->pages[0].thumb;
+    check(effect,"liquid glass enabled from panel, all card thumbnails remain registered");
+    printf("MATERIAL acrylic=%d touchpad_register=%d touchpad_frame=%d\n",panel.acrylic,
+           !!Pinch::api().enable,!!Pinch::api().frame);
+    click(308,321);
+    bool disabled=!app.options.pinch;
+    for(auto& card:rail.cards)disabled&=!card->pinchEnabled;
+    check(disabled&&app.options.glass,"pinch setting can be disabled without changing glass");
+    click(307,321);click(93,85);
+    check(!panel.general&&app.options.pinch&&panel.hit(200,604)==10,"returning to window settings restores gesture and speed controls");
+    if(rail.cards.empty()){check(false,"missing cards for gesture test");return;}
+    auto pos=std::find_if(rail.cards.begin(),rail.cards.end(),[&](auto& c){
+        return c->lead!=f[3]&&app.model.get(c->lead)->parked&&IsIconic(c->lead);
+    });
+    if(pos==rail.cards.end()){check(false,"missing parked fixture");return;}
+    auto overlay=(*pos)->overlay,lead=(*pos)->lead,source=(*pos)->pages[0].view;
+    auto key=(*pos)->key;auto old=app.model.focus;auto n=app.model.items.size();
+    check(!Pinch::api().enable||!Pinch::api().frame||Pinch::enable(overlay,true),
+          "touchpad-capable registration succeeds when native API is present");
+    auto passive=*app.model.get(old);passive.previewOnly=true;
+    auto was=bounds(old);passive.changed=false;
+    app.desk.park(passive);app.desk.position(passive,rect(20,30,360,200));pump(150);
+    auto after=bounds(old);
+    check(!passive.parked&&!passive.changed&&!IsIconic(old)&&EqualRect(&was,&after),
+          "preview-only windows are never parked or repositioned automatically");
+    auto minimized=*app.model.get(lead);minimized.previewOnly=true;
+    app.desk.restore(minimized,true);app.desk.reveal(minimized,app.options,0,true);pump(130);
+    check(IsIconic(lead),"preview-only windows stay untouched by layout and release");
+    check(!app.pinchAt(overlay,lead,app.host)&&!app.pinchAt(overlay,old,overlay)&&!app.dismiss(old),
+          "wrong hit, stale lead, and foreground window are ignored");
+    app.option(OPT_PINCH);
+    check(!app.pinchAt(overlay,lead,overlay),"disabled gesture cannot change the shelf");
+    app.option(OPT_PINCH);
+    Pinch::fixtureHit=source;
+    SendMessage(overlay,WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,120),0);pump(50);
+    check(!app.model.get(lead)->dismissed,"zoom-outward message cannot remove a card");
+    SendMessage(overlay,WM_MOUSEWHEEL,MAKEWPARAM(MK_CONTROL,-120),0);pump(150);
+    Pinch::fixtureHit=nullptr;
+    bool accepted=app.model.get(lead)&&app.model.get(lead)->dismissed;
+    app.sync(true);pump(170);
+    auto entry=app.model.get(lead);
+    check(accepted&&entry&&entry->dismissed&&!cardFor(rail,key)&&IsWindow(lead)&&IsIconic(lead)&&
+          app.model.items.size()==n&&app.model.focus==old,"dismiss keeps app alive, minimized, and absent after rescan");
+    if(!rail.cards.empty()){
+        auto& next=rail.cards.front();
+        check(!app.pinchAt(next->overlay,next->lead,next->overlay),"queued continuation cannot clear the next card");
+    }
+    app.choose(lead,false);pump(370);
+    check(app.model.get(lead)&&!app.model.get(lead)->dismissed&&!IsIconic(lead)&&app.model.focus==lead,
+          "tray restore opens the removed app and makes it manageable again");
+    app.choose(old,false);pump(400);
+    app.command(ACT_DISMISS,lead);
+    check(app.model.get(lead)&&app.model.get(lead)->dismissed&&!cardFor(rail,key),
+          "context-menu removal uses the same reversible operation");
+    ShowWindowAsync(lead,SW_SHOWNOACTIVATE);pump(40);app.updateForeground(lead,false);pump(370);
+    check(app.model.get(lead)&&!app.model.get(lead)->dismissed&&app.model.focus==lead,
+          "external taskbar restore returns app to normal scheduling");
+    app.choose(old,false);pump(390);
+    check(cardFor(rail,key)&&IsIconic(lead),"restored app gets a thumbnail again on next switch");
+}
+void compatibility(Manager& app,HWND fixture){
+    auto add=[&](UINT kind){
+        DWORD_PTR result=0;
+        SendMessageTimeout(fixture,spawnCase,kind,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,1000,&result);
+        return HWND(result);
+    };
+    auto blank=add(0),task=add(1),resize=add(2),custom=add(3),top=add(4),helper=add(6);
+    pump(460);
+    auto item=app.model.get(blank);
+    check(item&&!item->title.empty()&&titleOf(blank).empty(),"untitled main window has a nonempty app fallback label");
+    check(task&&app.model.get(task)&&!(GetWindowLongPtr(task,GWL_STYLE)&WS_MINIMIZEBOX),
+          "frameless task window enters through show notification without minimize style");
+    check(resize&&app.model.get(resize),"resizable custom frame enters without standard caption");
+    check(top&&helper&&!app.model.get(top)&&!app.model.get(helper)&&!IsIconic(top)&&!IsIconic(helper),
+          "topmost and nonactivating helpers stay untouched");
+    check(custom&&!app.model.get(custom),"ambiguous layered popup is left alone");
+    auto delayed=add(5);pump(160);
+    check(delayed&&!app.model.get(delayed),"tiny startup frame not mistaken for a main window");
+    pump(1400);
+    check(app.model.get(delayed)!=nullptr,"one deferred scan picks up expanded window after initialization");
+    auto owned=add(7);pump(370);
+    check(owned&&GetWindow(owned,GW_OWNER)&&possibleMain(owned)&&app.model.get(owned),
+          "show event discovers main frame with hidden same-process owner");
+    vector<InspectTarget> inspected;
+    auto sub=makeInspector(app.desk,app.rail,app.options,inspected,ACT_RESCAN,ACT_CHECK);
+    auto target=[&](HWND w){
+        for(auto& t:inspected)if(t.window==w)return t;
+        return InspectTarget{};
+    };
+    check(sub&&target(custom).valid()&&target(top).valid()&&!target(helper).valid(),
+          "on-demand inspector shows custom and topmost windows, skips inactive helpers");
+    if(sub)DestroyMenu(sub);
+    auto ck=app.desk.inspect(custom,nullptr,true);
+    auto report=reportFor(ck,windowState(app.desk,app.rail,app.options,custom,ck),true);
+    check(ck.status==WindowStatus::Custom&&report.find(L"Example custom window")==wstring::npos&&
+          report.find(L":\\")==wstring::npos&&report.find(L"0x")!=wstring::npos,
+          "report describes class and style without caption or executable path");
+    auto wrong=target(custom);wrong.pid=0;
+    check(!app.tryEnroll(wrong)&&!app.tryEnroll(target(top)),"revalidates target identity and restrictions before adding");
+    bool entered=app.tryEnroll(target(custom));pump(360);
+    check(entered&&app.model.get(custom)&&app.model.focus==custom,"explicitly enroll a nonstandard application window");
+    app.choose(fixture,false);pump(420);
+    check(app.model.get(custom)&&IsIconic(custom)&&app.model.get(custom)->optedIn,
+          "manual selection survives rescans and parks with the group");
+    app.choose(task,false);pump(400);
+    check(app.model.focus==task&&!IsIconic(task),"frameless window returns to foreground");
+    app.choose(fixture,false);pump(390);
+    check(IsIconic(task)&&IsIconic(resize),"nonstandard frames minimize on switch");
+    app.setEnabled(false);pump(410);
+    check(!IsIconic(task)&&!IsIconic(custom)&&!IsIconic(resize)&&!IsIconic(blank),
+          "manual and frameless windows restored on pause");
+    for(auto w:{blank,task,resize,custom,top,helper,delayed,owned})if(w&&pidOf(w)==fixturePid)PostMessage(w,WM_CLOSE,0,0);
+    pump(200);
+    check(!target(custom).valid(),"closing a manually added window invalidates its inspector entry");
+    auto opening=add(5);
+    app.setEnabled(true);
+    bool pending=opening&&!app.model.get(opening);
+    pump(1530);
+    check(pending&&app.model.get(opening),"enable rechecks a window already initializing before hooks were installed");
+    app.setEnabled(false);pump(410);
+    if(opening&&pidOf(opening)==fixturePid)PostMessage(opening,WM_CLOSE,0,0);
 }
 int suite(const wstring& desk){
     policy();
@@ -399,16 +727,19 @@ int suite(const wstring& desk){
     printf("3D pages=%d/%zu\n",direct,count);
     check(!app.rail.device.ready()||direct==int(count),"perspective visuals enabled on compatible systems");
     if(count){
-        auto& c=app.rail.cards.front();
-        c->enter();pump(510);
-        check(c->hover && c->tip && IsWindowVisible(c->overlay),"hover title and composited icon overlay");
-        c->leave();pump(220);
+        auto key=app.rail.cards.front()->key;
+        app.rail.cards.front()->enter();pump(510);
+        auto c=cardFor(app.rail,key);
+        check(c && c->hover && c->tip && IsWindowVisible(c->overlay),"hover title and composited icon overlay");
+        if(c)c->leave();
+        pump(220);
         PostMessage(app.host,MSG_WHEEL,1,Left);pump(250);
         check(app.rail.offset[0]==1,"wheel reveals overflow");
     }
     app.systemMotion=true;
     testRails(app,f);
     speedTests(app,f);
+    generalTests(app,f);
     SendMessage(app.host,MSG_PICK,(WPARAM)f[1],0);
     check(!comp||GetSystemMetrics(SM_REMOTESESSION)||app.flight.thumb,"DWM transition starts for a visible source");
     check(!app.rail.device.ready()||GetSystemMetrics(SM_REMOTESESSION)||app.flight.projected.thumb,
@@ -465,6 +796,7 @@ int suite(const wstring& desk){
     check(afterGdi<=beforeGdi+5&&afterUser<=beforeUser+6,"no accumulating UI handles after rapid switching");
     app.option(5);pump(420);
     profile(app);
+    check(app.dismiss(f[2])&&app.dismiss(f[3]),"both auto-minimized and previously minimized windows can be removed");
     app.setEnabled(false);pump(600);
     a=bounds(f[0]);b=bounds(f[1]);auto toolNow=bounds(f[4]);
     check(EqualRect(&a,&original)&&EqualRect(&b,&orig1),"restore original positions and dimensions");
@@ -484,6 +816,7 @@ int suite(const wstring& desk){
     if(app.model.get(f[8]))printf("Destroyed valid=%d hooks=%zu busy=%d pending=%d moving=%d suspended=%d\n",
         IsWindow(f[8]),app.hooks.size(),app.rail.busy(),app.syncPending,app.desk.inMove,app.desk.suspended);
     check(!app.model.get(f[8]),"destroyed windows removed by event notification");
+    compatibility(app,f[0]);
     app.stop();pump(400);
     check(IsIconic(f[1])&&IsIconic(f[3]),"exit keeps user-minimized windows minimized");
     PostMessage(f[0],WM_APP+60,0,0);WaitForSingleObject(child.hProcess,1600);CloseHandle(child.hProcess);
@@ -494,10 +827,19 @@ int suite(const wstring& desk){
 int wmain(int argc,wchar_t** argv){
     setvbuf(stdout,nullptr,_IONBF,0);
     wstring mode=argc>1?argv[1]:L"";
+    if(mode==L"--release"){
+        int v=updates::latest();
+        printf("Release check current=%d latest=%d\n",updates::current(),v);return v<0?1:0;
+    }
     if(mode==L"--running"){
         HWND w=FindWindow(instance::control,brand);
         if(!w){puts("No StageLite instance");return 1;}
         printf("revision=%lld outerNear=%lld\n",instance::ask(w,instance::Revision),instance::ask(w,instance::OuterNear));
+        if(instance::ask(w,instance::Revision)>=3)
+            printf("administrator=%lld limited=%lld limitedCards=%lld pinch=%lld glass=%lld\n",
+                   instance::ask(w,instance::Administrator),instance::ask(w,instance::LimitedCount),
+                   instance::ask(w,instance::LimitedCards),instance::ask(w,instance::PinchEnabled),
+                   instance::ask(w,instance::GlassEnabled));
         printf("StageLite pid=%lu version=%lld enabled=%lld sides=%lld angle=%lld speed=%lld%% motion=%lld left=%lld right=%lld 3D=%lld\n",
                pidOf(w),instance::ask(w,instance::Version),instance::ask(w,instance::Enabled),
                instance::ask(w,instance::ShelfMode),instance::ask(w,instance::Angle),instance::ask(w,instance::Rate),
