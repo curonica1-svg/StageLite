@@ -52,7 +52,45 @@ struct Model {
             v.push_back(i->group);
         return v;
     }
+    // Windows hides owned windows while their owner is minimized, and the
+    // taskbar lists them under the owner's button. An owned window and its
+    // tracked owner therefore must always share a stage, independent of
+    // app grouping or manual sets.
+    Item* ownerItem(HWND w){
+        int depth=0;
+        for(HWND o=GetWindow(w,GW_OWNER);o&&depth<32;o=GetWindow(o,GW_OWNER),++depth)
+            if(auto m=get(o);m&&m->available)return m;
+        return nullptr;
+    }
+    Item* familyRoot(Item* i){
+        for(int depth=0;depth<32;++depth){
+            auto o=ownerItem(i->hwnd);
+            if(!o||o==i)break;
+            i=o;
+        }
+        return i;
+    }
+    vector<Item*> family(Item* i){
+        vector<Item*> v;auto r=familyRoot(i);
+        for(auto& m:items)if(m.available&&familyRoot(&m)==r)v.push_back(&m);
+        return v;
+    }
+    static bool ownedBy(HWND w,HWND owner){
+        int depth=0;
+        for(HWND o=GetWindow(w,GW_OWNER);o&&depth<32;o=GetWindow(o,GW_OWNER),++depth)
+            if(o==owner)return true;
+        return false;
+    }
+    Group familyGroup(const Item& add){
+        if(add.previewOnly)return 0;
+        if(auto o=ownerItem(add.hwnd);o&&o->group&&!o->previewOnly)return o->group;
+        // An owner discovered after its owned windows joins them.
+        for(auto& i:items)
+            if(&i!=&add&&i.available&&i.group&&!i.previewOnly&&ownedBy(i.hwnd,add.hwnd))return i.group;
+        return 0;
+    }
     Group newGroup(const Item& add,bool together){
+        if(auto g=familyGroup(add))return g;
         if(together && !add.app.empty()&&!add.previewOnly)
             for(auto& i:items)
                 if(&i!=&add && i.available && i.group && !i.manual && !i.previewOnly&&i.app==add.app)return i.group;
@@ -124,6 +162,10 @@ struct Model {
         // Automatic grouping never destroys a manually constructed work set.
         for(auto& i:items)if(i.available&&!i.manual)i.group=0;
         for(auto& i:items)if(i.available&&!i.manual)i.group=newGroup(i,together);
+        for(auto& i:items)if(i.available&&!i.previewOnly){
+            auto r=familyRoot(&i);
+            if(r!=&i&&!r->previewOnly)i.group=r->group;
+        }
         for(auto i:ordered()){
             auto list=group(i->group);
             if(list.empty()||list.front()!=i)continue;
@@ -145,14 +187,25 @@ struct Model {
     }
     void detach(Item* i){
         if(!i||group(i->group).size()<2)return;
-        i->manual=true;i->group=++counter;i->when=++clock;i->pinned=false;i->side=0;
-        if(i->hwnd==focus) {
-            auto members=group(active);
-            select(members.empty()?nullptr:members.front());
+        // Move the whole owner family. Splitting it would leave the owned
+        // windows hidden as soon as the owner is parked.
+        auto members=family(i);
+        if(group(i->group).size()<=members.size())return;
+        Group id=++counter;bool focused=false;
+        for(auto m:members){
+            m->manual=true;m->group=id;m->pinned=false;m->side=0;
+            focused|=m->hwnd==focus;
+        }
+        i->when=++clock;
+        if(focused) {
+            auto rest=group(active);
+            select(rest.empty()?nullptr:rest.front());
         }
     }
     void split(Group id){
-        for(auto i:group(id)){i->group=++counter;i->manual=true;}
+        auto members=group(id);
+        for(auto i:members)if(familyRoot(i)==i){i->group=++counter;i->manual=true;}
+        for(auto i:members)if(auto r=familyRoot(i);r!=i){i->group=r->group;i->manual=true;}
         if(auto i=get(focus))active=i->group;
     }
 };
